@@ -102,6 +102,7 @@
     }
     if (fillObj.image) {
       const mediaId = refId(fillObj.image.imagedata) || refId(fillObj.image.databaseImagedata);
+      const tint = fillObj.image.tint ? (toRgba(fillObj.image.tint) || null) : null;
       return {
         fillColor: null,
         fillGradient: null,
@@ -111,6 +112,7 @@
             technique: Number(fillObj.image.technique ?? 3),
             fillWidth: Number(fillObj.image.fillsize?.width || 0),
             fillHeight: Number(fillObj.image.fillsize?.height || 0),
+            ...(tint ? { tint } : {}),
           }
           : null,
       };
@@ -136,7 +138,10 @@
       shadowObj.isEnabled !== true &&
       !shadowObj.color &&
       !Number.isFinite(shadowObj.offset) &&
-      !Number.isFinite(shadowObj.radius)
+      !Number.isFinite(shadowObj.radius) &&
+      !shadowObj.contactShadow &&
+      !shadowObj.curvedShadow &&
+      !shadowObj.dropShadow
     ) {
       return null;
     }
@@ -154,12 +159,32 @@
         color = `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${Number((baseA * opacity).toFixed(3))})`;
       }
     }
-    return {
+    const rawType = Number(shadowObj.type);
+    const type = rawType === 1 || (shadowObj.contactShadow && rawType !== 0 && rawType !== 2)
+      ? "contact"
+      : rawType === 2 || (shadowObj.curvedShadow && rawType !== 0 && rawType !== 1)
+      ? "curved"
+      : "drop";
+    const out = {
+      type,
       color,
       angle: Number(shadowObj.angle || 315),
       offset: Number.isFinite(shadowObj.offset) ? Number(shadowObj.offset) : 4,
       radius: Number.isFinite(shadowObj.radius) ? Math.max(0, Number(shadowObj.radius)) : 4,
     };
+    if (type === "contact" && shadowObj.contactShadow) {
+      if (Number.isFinite(shadowObj.contactShadow.height)) {
+        out.contactHeight = Number(shadowObj.contactShadow.height);
+      }
+      if (Number.isFinite(shadowObj.contactShadow.offset)) {
+        out.contactOffset = Number(shadowObj.contactShadow.offset);
+      }
+    } else if (type === "curved" && shadowObj.curvedShadow) {
+      if (Number.isFinite(shadowObj.curvedShadow.curve)) {
+        out.curve = Number(shadowObj.curvedShadow.curve);
+      }
+    }
+    return out;
   }
 
   /**
@@ -258,6 +283,7 @@
         ? Number(stroke.miterLimit)
         : undefined,
       dashPattern,
+      dashOffset: Number.isFinite(stroke.pattern?.phase) ? Number(stroke.pattern.phase) : undefined,
       smartStroke,
     };
   }
@@ -298,6 +324,7 @@
       strokeJoin: null,
       miterLimit: null,
       dashPattern: null,
+      dashOffset: null,
       smartStroke: null,
       shadow: null,
       reflection: null,
@@ -336,6 +363,7 @@
                 resolved.strokeJoin = null;
                 resolved.miterLimit = null;
                 resolved.dashPattern = null;
+                resolved.dashOffset = null;
                 resolved.smartStroke = null;
               } else if (parsedStroke) {
                 if (parsedStroke.color !== undefined) resolved.strokeColor = parsedStroke.color;
@@ -347,6 +375,9 @@
                 }
                 if (parsedStroke.dashPattern !== undefined) {
                   resolved.dashPattern = parsedStroke.dashPattern;
+                }
+                if (parsedStroke.dashOffset !== undefined) {
+                  resolved.dashOffset = parsedStroke.dashOffset;
                 }
                 if (parsedStroke.smartStroke !== undefined) {
                   resolved.smartStroke = parsedStroke.smartStroke;

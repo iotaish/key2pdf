@@ -204,6 +204,9 @@
           const isTextBox = Boolean(data.isTextBox) || type === 7 || type === 12;
           const shapeStyle = resolveShapeStyle(un, getObjectStyleId(objEntry, data));
           applyDirectLineEndOverrides(shapeStyle, data);
+          if (Number.isFinite(data?.strokePatternOffsetDistance)) {
+            shapeStyle.dashOffset = Number(data.strokePatternOffsetDistance);
+          }
 
           const inheritedOpacity = Math.min(
             1,
@@ -272,17 +275,24 @@
           // 3005: ImageArchive / 3007: MovieArchive
           if (type === 3005 || type === 3007) {
             const mediaId = type === 3007
-              ? (refId(data.posterImageData) || refId(data.databasePosterImageData))
-              : (refId(data.data) || refId(data.databaseData));
+              ? (data.audioOnly
+                ? (refId(data.audioOnlyImageData) || refId(data.databaseAudioOnlyImageData) ||
+                  refId(data.posterImageData) || refId(data.databasePosterImageData))
+                : (refId(data.posterImageData) || refId(data.databasePosterImageData) ||
+                  refId(data.audioOnlyImageData) || refId(data.databaseAudioOnlyImageData)))
+              : (refId(data.adjustedImageData) || refId(data.enhancedImageData) ||
+                refId(data.data) || refId(data.databaseData));
             const media = await loadMediaById(mediaId);
             let thumbnailMedia = null;
             if (type === 3005) {
-              const thumbId = refId(data.thumbnailData) || refId(data.databaseThumbnailData);
+              const thumbId = refId(data.thumbnailAdjustedImageData) ||
+                refId(data.thumbnailData) || refId(data.databaseThumbnailData);
               if (thumbId) thumbnailMedia = await loadMediaById(thumbId);
             }
             let maskRect = null;
             let maskPath = null;
             let maskAngle = 0;
+            let instantAlphaPath = null;
             if (type === 3005) {
               const maskId = refId(data.mask);
               if (maskId) {
@@ -305,6 +315,26 @@
                   maskPath = extractPathElements(mp, mw, mh);
                 }
               }
+              if (data.instantAlphaPath?.elements?.length) {
+                const iaNatW = Number(data.naturalSize?.width || resolvedW) || resolvedW;
+                const iaNatH = Number(data.naturalSize?.height || resolvedH) || resolvedH;
+                instantAlphaPath = {
+                  isConnection: false,
+                  elements: data.instantAlphaPath.elements.map((el) => ({
+                    type: Number(el.type),
+                    points: (el.points || []).map((pt) => ({
+                      x: Number(pt.x || 0),
+                      y: Number(pt.y || 0),
+                    })),
+                  })),
+                  naturalWidth: iaNatW,
+                  naturalHeight: iaNatH,
+                  targetWidth: resolvedW,
+                  targetHeight: resolvedH,
+                  horizontalFlip: false,
+                  verticalFlip: false,
+                };
+              }
             }
             const thumbnailBytes = thumbnailMedia?.bytes || null;
             const thumbnailMimeType = thumbnailMedia?.mimeType || "image/png";
@@ -323,6 +353,7 @@
               maskRect,
               maskPath,
               maskAngle,
+              instantAlphaPath,
               bytes: media?.bytes || null,
               mimeType: media?.mimeType || "image/png",
               thumbnailBytes,

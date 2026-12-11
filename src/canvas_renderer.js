@@ -11,7 +11,9 @@
     withBoxFrame,
     applyCanvasShadow,
     clearCanvasShadow,
+    drawBoxShadowUnderlay,
     applyStrokeStyle,
+    clearStrokeDash,
     buildCanvasFillStyle,
     drawBitmapWithTechnique,
     drawBoxReflection,
@@ -245,10 +247,17 @@
             inheritedOpacity: obj.inheritedOpacity,
           },
           () => {
+            drawBoxShadowUnderlay(ctx, ms?.shadow, x, y, w, h);
             if (ms?.shadow) applyCanvasShadow(ctx, ms.shadow);
-            if (obj.maskPath || obj.maskRect) {
+            if (obj.maskPath || obj.maskRect || obj.instantAlphaPath) {
               ctx.save();
-              applyMaskClip(ctx, obj, x, y, w, h);
+              if (obj.maskPath || obj.maskRect) {
+                applyMaskClip(ctx, obj, x, y, w, h);
+              }
+              if (obj.instantAlphaPath) {
+                traceShapePath(ctx, obj.instantAlphaPath, x, y, w, h);
+                ctx.clip();
+              }
               ctx.drawImage(bitmap, x, y, w, h);
               if (ms?.shadow) clearCanvasShadow(ctx);
               ctx.restore();
@@ -284,7 +293,7 @@
               } else {
                 ctx.strokeRect(x, y, w, h);
               }
-              ctx.setLineDash([]);
+              clearStrokeDash(ctx);
             }
 
             if (ms?.reflection && Number(ms.reflection.opacity) > 0) {

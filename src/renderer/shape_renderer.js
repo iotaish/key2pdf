@@ -8,8 +8,10 @@
     withBoxFrame,
     applyCanvasShadow,
     clearCanvasShadow,
+    drawBoxShadowUnderlay,
     resolveStrokeDash,
     applyStrokeStyle,
+    clearStrokeDash,
     buildCanvasFillStyle,
     drawBitmapWithTechnique,
     drawBoxReflection,
@@ -455,7 +457,12 @@
         ctx.lineJoin = style.strokeJoin || "round";
         if (Number.isFinite(style.miterLimit)) ctx.miterLimit = style.miterLimit;
         const connDash = resolveStrokeDash(style);
-        if (connDash) ctx.setLineDash(connDash);
+        if (connDash) {
+          ctx.setLineDash(connDash);
+          if (Number.isFinite(style.dashOffset) && style.dashOffset !== 0) {
+            ctx.lineDashOffset = Number(style.dashOffset);
+          }
+        }
         if (strokePts.length >= 2) {
           ctx.beginPath();
           ctx.moveTo(strokePts[0].x, strokePts[0].y);
@@ -464,7 +471,7 @@
           }
           ctx.stroke();
         }
-        ctx.setLineDash([]);
+        clearStrokeDash(ctx);
         if (style.shadow) clearCanvasShadow(ctx);
 
         if (style.tailLineEnd) {
@@ -780,14 +787,19 @@
             ctx.lineWidth = strokeWidth;
             ctx.lineCap = "butt";
             const lineDash = resolveStrokeDash(style);
-            if (lineDash) ctx.setLineDash(lineDash);
+            if (lineDash) {
+              ctx.setLineDash(lineDash);
+              if (Number.isFinite(style.dashOffset) && style.dashOffset !== 0) {
+                ctx.lineDashOffset = Number(style.dashOffset);
+              }
+            }
             if (lineLen > tailTrim + headTrim) {
               ctx.beginPath();
               ctx.moveTo(x + ux * tailTrim, y + uy * tailTrim);
               ctx.lineTo(x + lineW - ux * headTrim, y + lineH - uy * headTrim);
               ctx.stroke();
             }
-            ctx.setLineDash([]);
+            clearStrokeDash(ctx);
 
             const forwardAngle = Math.atan2(lineH, lineW);
             if (style.tailLineEnd) {
@@ -821,6 +833,7 @@
         const rx = w >= 0 ? x : x + w;
         const ry = h >= 0 ? y : y + h;
 
+        drawBoxShadowUnderlay(ctx, style.shadow, rx, ry, absW, absH);
         traceShapePath(ctx, item.pathInfo, rx, ry, absW, absH);
         const fillStyle = buildCanvasFillStyle(ctx, style, rx, ry, absW, absH);
         const fillBitmap = style.fillImage?._bitmap || null;
@@ -840,7 +853,7 @@
         if (strokeWidth > 0 && strokeColor) {
           applyStrokeStyle(ctx, style, strokeWidth, strokeColor);
           ctx.stroke();
-          ctx.setLineDash([]);
+          clearStrokeDash(ctx);
         }
         if (style.reflection && Number(style.reflection.opacity) > 0) {
           drawBoxReflection(ctx, style.reflection, rx, ry, absW, absH, () => {

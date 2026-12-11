@@ -75,7 +75,7 @@
   }
 
   function applyCanvasShadow(ctx, shadow) {
-    if (!shadow) return;
+    if (!shadow || shadow.type === "contact" || shadow.type === "curved") return;
     const rad = (-(Number(shadow.angle) || 0) * Math.PI) / 180;
     const off = Number(shadow.offset) || 0;
     ctx.shadowColor = shadow.color || "rgba(0, 0, 0, 0.35)";
@@ -89,6 +89,69 @@
     ctx.shadowBlur = 0;
     ctx.shadowOffsetX = 0;
     ctx.shadowOffsetY = 0;
+  }
+
+  /**
+   * ContactShadow (type === "contact") および CurvedShadow (type === "curved") をボックス下端に描画する
+   * @param {object} ctx
+   * @param {object | null | undefined} shadow
+   * @param {number} rx
+   * @param {number} ry
+   * @param {number} absW
+   * @param {number} absH
+   */
+  function drawBoxShadowUnderlay(ctx, shadow, rx, ry, absW, absH) {
+    if (!shadow || (shadow.type !== "contact" && shadow.type !== "curved")) return;
+    if (absW <= 0 || absH <= 0) return;
+    ctx.save();
+    ctx.fillStyle = shadow.color || "rgba(0, 0, 0, 0.35)";
+    if (Number(shadow.radius) > 0) {
+      ctx.shadowColor = shadow.color || "rgba(0, 0, 0, 0.35)";
+      ctx.shadowBlur = Math.max(0, Number(shadow.radius) || 0);
+    }
+    ctx.beginPath();
+    if (shadow.type === "contact") {
+      const cHeight = Number(shadow.contactHeight);
+      const ellH = Number.isFinite(cHeight) && cHeight > 0
+        ? (cHeight <= 2 ? Math.max(4, Math.min(absH * 0.25, 24) * cHeight) : cHeight)
+        : Math.max(6, Math.min(absH * 0.15, 16));
+      const cOff = Number.isFinite(shadow.contactOffset)
+        ? Number(shadow.contactOffset)
+        : Number(shadow.offset ?? 6);
+      const cx = rx + absW / 2;
+      const cy = ry + absH + cOff;
+      const rxEll = Math.max(4, absW * 0.45);
+      const ryEll = Math.max(2, ellH / 2);
+      if (typeof ctx.ellipse === "function") {
+        ctx.ellipse(cx, cy, rxEll, ryEll, 0, 0, Math.PI * 2);
+      } else {
+        const kx = rxEll * 0.5522848;
+        const ky = ryEll * 0.5522848;
+        ctx.moveTo(cx - rxEll, cy);
+        ctx.bezierCurveTo(cx - rxEll, cy - ky, cx - kx, cy - ryEll, cx, cy - ryEll);
+        ctx.bezierCurveTo(cx + kx, cy - ryEll, cx + rxEll, cy - ky, cx + rxEll, cy);
+        ctx.bezierCurveTo(cx + rxEll, cy + ky, cx + kx, cy + ryEll, cx, cy + ryEll);
+        ctx.bezierCurveTo(cx - kx, cy + ryEll, cx - rxEll, cy + ky, cx - rxEll, cy);
+        ctx.closePath();
+      }
+    } else {
+      const curveVal = Number.isFinite(shadow.curve) ? Number(shadow.curve) : 0.3;
+      const baseOff = Number.isFinite(shadow.offset) ? Number(shadow.offset) : 6;
+      const endDrop = Math.max(3, baseOff + Math.abs(curveVal) * 14);
+      const midDrop = Math.max(1, baseOff * 0.4 - curveVal * 6);
+      ctx.moveTo(rx + 4, ry + absH);
+      ctx.quadraticCurveTo(rx + absW / 2, ry + absH + midDrop, rx + absW - 4, ry + absH);
+      ctx.quadraticCurveTo(
+        rx + absW / 2,
+        ry + absH + endDrop,
+        rx + 4,
+        ry + absH,
+      );
+      ctx.closePath();
+    }
+    ctx.fill();
+    clearCanvasShadow(ctx);
+    ctx.restore();
   }
 
   /**
@@ -141,7 +204,17 @@
     if (style.strokeJoin) ctx.lineJoin = style.strokeJoin;
     if (Number.isFinite(style.miterLimit)) ctx.miterLimit = style.miterLimit;
     const dash = resolveStrokeDash(style);
-    if (dash) ctx.setLineDash(dash);
+    if (dash) {
+      ctx.setLineDash(dash);
+      if (Number.isFinite(style?.dashOffset) && style.dashOffset !== 0) {
+        ctx.lineDashOffset = Number(style.dashOffset);
+      }
+    }
+  }
+
+  function clearStrokeDash(ctx) {
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
   }
 
   /**
@@ -226,6 +299,12 @@
       const dh = imgH * s;
       ctx.drawImage(bitmap, rx + (absW - dw) / 2, ry + (absH - dh) / 2, dw, dh);
     }
+    if (fillImage?.tint) {
+      ctx.save();
+      ctx.fillStyle = fillImage.tint;
+      ctx.fillRect(rx, ry, absW, absH);
+      ctx.restore();
+    }
   }
 
   /**
@@ -270,9 +349,11 @@
     multiplyColorAlpha,
     applyCanvasShadow,
     clearCanvasShadow,
+    drawBoxShadowUnderlay,
     smartStrokeDashPattern,
     resolveStrokeDash,
     applyStrokeStyle,
+    clearStrokeDash,
     mapGradientPoint,
     buildCanvasFillStyle,
     drawBitmapWithTechnique,
