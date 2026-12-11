@@ -2732,3 +2732,405 @@ Deno.test("CanvasRenderer: 放射グラデーション座標写像・smartStroke
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("RichKeynoteExtractor: editableBezierPathSourceのsubpaths実bbox正規化とpointPathSource制御点抽出を行う", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  const node = (x, y) => ({
+    nodePoint: { x, y },
+    inControlPoint: { x, y },
+    outControlPoint: { x, y },
+    type: 1,
+  });
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: {
+          size: { width: 1920, height: 1080 },
+          slideTree: { slides: [{ identifier: "n1" }] },
+        },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{
+        info: { type: 5 },
+        data: { drawablesZOrder: [{ identifier: "ebShape" }, { identifier: "ppsShape" }] },
+      }],
+    }],
+    ["fillStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: { shapeProperties: { fill: { color: { r: 0, g: 0, b: 0, a: 1 } } } },
+      }],
+    }],
+    ["ebShape", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 100, y: 100 }, size: { width: 200, height: 120 } },
+            },
+            style: { identifier: "fillStyle" },
+            pathsource: {
+              editableBezierPathSource: {
+                // subpaths の実bbox は (50,20)-(150,80) の 100x60 であり naturalSize とは異なる
+                naturalSize: { width: 400, height: 300 },
+                subpaths: [{
+                  closed: true,
+                  nodes: [node(50, 20), node(150, 20), node(150, 80), node(50, 80)],
+                }],
+              },
+            },
+          },
+        },
+      }],
+    }],
+    ["ppsShape", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 400, y: 100 }, size: { width: 200, height: 100 } },
+            },
+            style: { identifier: "fillStyle" },
+            pathsource: {
+              pointPathSource: {
+                type: 1,
+                point: { x: 30, y: 10 },
+                naturalSize: { width: 100, height: 50 },
+              },
+            },
+          },
+        },
+      }],
+    }],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: { findDataFile: () => null, parseChart: () => null, parseTableRows: () => [] },
+      });
+    },
+  };
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
+    const items = doc.scenes[0].items;
+    const eb = items.find((i) => i.id === "ebShape");
+    const pps = items.find((i) => i.id === "ppsShape");
+
+    // editableBezierPathSource: 実曲線bbox (100x60) が naturalWidth/naturalHeight へ反映され、
+    // 要素は bbox 原点 (50,20) 分だけシフトされる
+    assert.ok(Math.abs(eb.pathInfo.naturalWidth - 100) < 1e-9);
+    assert.ok(Math.abs(eb.pathInfo.naturalHeight - 60) < 1e-9);
+    assert.deepEqual(eb.pathInfo.elements[0].points[0], { x: 0, y: 0 });
+    assert.deepEqual(eb.pathInfo.elements[1].points[0], { x: 100, y: 0 });
+
+    // pointPathSource: TSD.PointPathSourceArchive の type / point / naturalSize がそのまま抽出される
+    assert.equal(pps.pathInfo.pointType, 1);
+    assert.deepEqual(pps.pathInfo.controlPoint, { x: 30, y: 10 });
+    assert.ok(Math.abs(pps.pathInfo.naturalWidth - 100) < 1e-9);
+    assert.ok(Math.abs(pps.pathInfo.naturalHeight - 50) < 1e-9);
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const hasOp = (type, x, y) =>
+      ops.some((o) => o.type === type && Math.abs(o.x - x) < 1e-6 && Math.abs(o.y - y) < 1e-6);
+
+    // ebShape は 200x120 へスケールされ、bbox 原点が (100,100) に描画される
+    assert.ok(hasOp("moveTo", 100, 100));
+    assert.ok(hasOp("lineTo", 300, 100));
+    assert.ok(hasOp("lineTo", 300, 220));
+
+    // ppsShape の右向き矢印は制御点由来の headW=30*(200/100)=60, shaftInset=10*(100/50)=20 で描画される
+    assert.ok(hasOp("moveTo", 400, 120));
+    assert.ok(hasOp("lineTo", 540, 120));
+    assert.ok(hasOp("lineTo", 540, 100));
+    assert.ok(hasOp("lineTo", 600, 150));
+    assert.ok(hasOp("lineTo", 540, 200));
+    assert.ok(hasOp("lineTo", 540, 180));
+    assert.ok(hasOp("lineTo", 400, 180));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: pointPathSourceの矢印(0/1/10)と星(100)をcontrolPointで忠実に描画する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  const pps = (pointType, controlPoint, natW = 100, natH = 50) => ({
+    elements: [],
+    pointType,
+    controlPoint,
+    naturalWidth: natW,
+    naturalHeight: natH,
+  });
+  const shape = (id, x, y, pathInfo, w = 200, h = 100) => ({
+    id,
+    kind: "shape",
+    zIndex: 0,
+    x,
+    y,
+    width: w,
+    height: h,
+    angle: 0,
+    pathInfo,
+    shapeStyle: { fillColor: "rgba(0, 0, 0, 1)" },
+  });
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [
+          shape("arrow-right", 0, 0, pps(1, { x: 30, y: 10 })),
+          shape("arrow-left", 300, 0, pps(0, { x: 30, y: 10 })),
+          shape("arrow-double", 600, 0, pps(10, { x: 25, y: 12.5 })),
+          shape("arrow-fallback", 900, 0, pps(1, null)),
+          shape("star-cp", 0, 200, pps(100, { x: 50, y: 32 }, 100, 100), 100, 100),
+          shape("star-fallback", 200, 200, pps(100, null, 100, 100), 100, 100),
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const hasOp = (type, x, y) =>
+      ops.some((o) => o.type === type && Math.abs(o.x - x) < 1e-6 && Math.abs(o.y - y) < 1e-6);
+
+    // 右向き矢印: controlPoint.x=30 → headW=30*(200/100)=60, controlPoint.y=10 → shaftInset=10*(100/50)=20
+    assert.ok(hasOp("moveTo", 0, 20));
+    assert.ok(hasOp("lineTo", 140, 20));
+    assert.ok(hasOp("lineTo", 140, 0));
+    assert.ok(hasOp("lineTo", 200, 50));
+    assert.ok(hasOp("lineTo", 140, 100));
+    assert.ok(hasOp("lineTo", 140, 80));
+    assert.ok(hasOp("lineTo", 0, 80));
+
+    // 左向き矢印: 同じ制御点で headW=60, shaftInset=20
+    assert.ok(hasOp("moveTo", 300, 50));
+    assert.ok(hasOp("lineTo", 360, 0));
+    assert.ok(hasOp("lineTo", 360, 20));
+    assert.ok(hasOp("lineTo", 500, 20));
+    assert.ok(hasOp("lineTo", 500, 80));
+    assert.ok(hasOp("lineTo", 360, 80));
+    assert.ok(hasOp("lineTo", 360, 100));
+
+    // 双方向矢印: headW=25*(200/100)=50, shaftInset=12.5*(100/50)=25
+    assert.ok(hasOp("moveTo", 600, 50));
+    assert.ok(hasOp("lineTo", 650, 0));
+    assert.ok(hasOp("lineTo", 650, 25));
+    assert.ok(hasOp("lineTo", 750, 25));
+    assert.ok(hasOp("lineTo", 750, 0));
+    assert.ok(hasOp("lineTo", 800, 50));
+    assert.ok(hasOp("lineTo", 750, 100));
+    assert.ok(hasOp("lineTo", 750, 75));
+    assert.ok(hasOp("lineTo", 650, 75));
+    assert.ok(hasOp("lineTo", 650, 100));
+
+    // controlPoint 無しのフォールバック: headW=min(200*0.45, max(200*0.25, 100*0.55))=55, shaftInset=25
+    assert.ok(hasOp("moveTo", 900, 25));
+    assert.ok(hasOp("lineTo", 1045, 25));
+    assert.ok(hasOp("lineTo", 1045, 0));
+    assert.ok(hasOp("lineTo", 1100, 50));
+    assert.ok(hasOp("lineTo", 1045, 100));
+    assert.ok(hasOp("lineTo", 1045, 75));
+    assert.ok(hasOp("lineTo", 900, 75));
+
+    // 星 (制御点あり): 中心 (50,250) からの正規化距離 |32-50|/50=0.36 が内径比になる
+    assert.ok(hasOp("moveTo", 50, 200));
+    const starAngle = -Math.PI / 2 + Math.PI / 5;
+    assert.ok(
+      hasOp("lineTo", 50 + 50 * 0.36 * Math.cos(starAngle), 250 + 50 * 0.36 * Math.sin(starAngle)),
+    );
+
+    // 星 (フォールバック): 内径比 0.4
+    assert.ok(hasOp("moveTo", 250, 200));
+    assert.ok(
+      hasOp("lineTo", 250 + 50 * 0.4 * Math.cos(starAngle), 250 + 50 * 0.4 * Math.sin(starAngle)),
+    );
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: LineEndArchiveの各プリセットが極細線(1.5px)と太線(10px)で正しくスケールする", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  const openChevron = [
+    { type: 1, points: [{ x: 0, y: 0 }] },
+    { type: 2, points: [{ x: 3, y: 5 }] },
+    { type: 2, points: [{ x: 6, y: 0 }] },
+  ];
+  const diamond = [
+    { type: 1, points: [{ x: 3, y: 0 }] },
+    { type: 2, points: [{ x: 6, y: 3 }] },
+    { type: 2, points: [{ x: 3, y: 6 }] },
+    { type: 2, points: [{ x: 0, y: 3 }] },
+    { type: 5, points: [] },
+  ];
+  const circle = [
+    { type: 1, points: [{ x: 3, y: 0 }] },
+    {
+      type: 4,
+      points: [{ x: 4.656854, y: 0 }, { x: 6, y: 1.343146 }, { x: 6, y: 3 }],
+    },
+    {
+      type: 4,
+      points: [{ x: 6, y: 4.656854 }, { x: 4.656854, y: 6 }, { x: 3, y: 6 }],
+    },
+    {
+      type: 4,
+      points: [{ x: 1.343146, y: 6 }, { x: 0, y: 4.656854 }, { x: 0, y: 3 }],
+    },
+    {
+      type: 4,
+      points: [{ x: 0, y: 1.343146 }, { x: 1.343146, y: 0 }, { x: 3, y: 0 }],
+    },
+    { type: 5, points: [] },
+  ];
+  const invertedArrow = [
+    { type: 1, points: [{ x: 3, y: 0 }] },
+    { type: 2, points: [{ x: 6, y: 6 }] },
+    { type: 2, points: [{ x: 0, y: 6 }] },
+    { type: 5, points: [] },
+  ];
+  const tBar = [
+    { type: 1, points: [{ x: 0, y: 0 }] },
+    { type: 2, points: [{ x: 6, y: 0 }] },
+  ];
+
+  const lineItem = (id, y, strokeWidth, headLineEnd) => ({
+    id,
+    kind: "shape",
+    zIndex: 0,
+    x: 0,
+    y,
+    width: 300,
+    height: 0,
+    angle: 0,
+    isLine: true,
+    shapeStyle: {
+      strokeColor: "rgba(0, 0, 0, 1)",
+      strokeWidth,
+      headLineEnd,
+    },
+  });
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [
+          lineItem("thin-open", 100, 1.5, {
+            identifier: "open arrow",
+            isFilled: false,
+            endPoint: { x: 3, y: 5 },
+            elements: openChevron,
+          }),
+          lineItem("thick-open", 200, 10, {
+            identifier: "open arrow",
+            isFilled: false,
+            endPoint: { x: 3, y: 5 },
+            elements: openChevron,
+          }),
+          lineItem("thin-diamond", 300, 1.5, {
+            identifier: "filled diamond",
+            isFilled: true,
+            endPoint: { x: 3, y: 0 },
+            elements: diamond,
+          }),
+          lineItem("thick-diamond", 400, 10, {
+            identifier: "filled diamond",
+            isFilled: true,
+            endPoint: { x: 3, y: 0 },
+            elements: diamond,
+          }),
+          lineItem("thick-circle", 500, 10, {
+            identifier: "filled circle",
+            isFilled: true,
+            endPoint: { x: 3, y: 3 },
+            elements: circle,
+          }),
+          lineItem("thick-inverted", 600, 10, {
+            identifier: "inverted arrow",
+            isFilled: true,
+            endPoint: { x: 3, y: 6 },
+            elements: invertedArrow,
+          }),
+          lineItem("thin-tbar", 700, 1.5, {
+            identifier: "line",
+            isFilled: false,
+            endPoint: { x: 3, y: 0 },
+            elements: tBar,
+          }),
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const hasOp = (type, x, y) =>
+      ops.some((o) => o.type === type && Math.abs(o.x - x) < 1e-6 && Math.abs(o.y - y) < 1e-6);
+    const shaftEnd = (y) => ops.find((o) => o.type === "lineTo" && o.y === y);
+
+    // open arrow (非塗りつぶし) は太さに関わらずセットバック 0 で軸が先端まで伸びる
+    assert.ok(Math.abs(shaftEnd(100).x - 300) < 1e-9);
+    assert.ok(Math.abs(shaftEnd(200).x - 300) < 1e-9);
+    // sw=1.5: targetSpan=max(11, 5.4)=11, scale=11/6 → moveTo(-55/6, -5.5), lineTo(-55/6, 5.5)
+    assert.ok(hasOp("moveTo", -55 / 6, -5.5));
+    assert.ok(hasOp("lineTo", -55 / 6, 5.5));
+    // sw=10: targetSpan=36, scale=6 → moveTo(-30, -18), lineTo(-30, 18)
+    assert.ok(hasOp("moveTo", -30, -18));
+    assert.ok(hasOp("lineTo", -30, 18));
+
+    // filled diamond: sw=1.5 → setback=11-0.5=10.5, sw=10 → setback=36-0.5=35.5
+    assert.ok(Math.abs(shaftEnd(300).x - 289.5) < 1e-9);
+    assert.ok(Math.abs(shaftEnd(400).x - 264.5) < 1e-9);
+    assert.ok(hasOp("moveTo", -11, 0));
+    assert.ok(hasOp("moveTo", -36, 0));
+
+    // filled circle: sw=10, endPoint(3,3) → setback=(6-3)*6-0.5=17.5、円は 4 本のベジェで描画
+    assert.ok(Math.abs(shaftEnd(500).x - 282.5) < 1e-9);
+    assert.equal(ops.filter((o) => o.type === "bezierCurveTo").length, 4);
+
+    // inverted arrow: endPoint が基部 (3,6) なのでセットバック 0 で軸は全長、頭は後方へ (-36,0) に伸びる
+    assert.ok(Math.abs(shaftEnd(600).x - 300) < 1e-9);
+    assert.ok(hasOp("lineTo", 0, 18));
+    assert.ok(hasOp("lineTo", 0, -18));
+
+    // T バー (line): 非塗りつぶしなのでセットバック 0、バーは進行方向と直交に (0,±5.5) へ描画
+    assert.ok(Math.abs(shaftEnd(700).x - 300) < 1e-9);
+    assert.ok(hasOp("moveTo", 0, -5.5));
+    assert.ok(hasOp("lineTo", 0, 5.5));
+
+    // 塗りつぶし矢尻 4 個が fill、軸 7 本 + 非塗りつぶし矢尻 3 個が stroke
+    assert.equal(ops.filter((o) => o.type === "fill").length, 4);
+    assert.equal(ops.filter((o) => o.type === "stroke").length, 10);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
