@@ -2426,11 +2426,27 @@
       if (Number.isFinite(obj.opacity) && obj.opacity < 1) {
         ctx.globalAlpha = obj.opacity;
       }
+      // 回転は画像中心 (x + w/2, y + h/2) を軸に行い、MaskArchive のクリップも
+      // 回転フレーム内で適用する (maskRect / maskPath は画像ローカル座標)
+      if (obj.angle) {
+        const cx = x + w / 2;
+        const cy = y + h / 2;
+        ctx.translate(cx, cy);
+        ctx.rotate(toCanvasRadians(obj.angle));
+        ctx.translate(-cx, -cy);
+      }
       if (obj.maskPath) {
         const mx = x + (obj.maskRect?.x || 0);
         const my = y + (obj.maskRect?.y || 0);
         const mw = obj.maskRect?.width || w;
         const mh = obj.maskRect?.height || h;
+        if (obj.maskAngle) {
+          const mcx = mx + mw / 2;
+          const mcy = my + mh / 2;
+          ctx.translate(mcx, mcy);
+          ctx.rotate(toCanvasRadians(obj.maskAngle));
+          ctx.translate(-mcx, -mcy);
+        }
         traceShapePath(ctx, obj.maskPath, mx, my, mw, mh);
         ctx.clip();
       } else if (obj.maskRect) {
@@ -2443,46 +2459,109 @@
         );
         ctx.clip();
       }
-      if (obj.angle) {
-        const cx = x + w / 2;
-        const cy = y + h / 2;
-        ctx.translate(cx, cy);
-        ctx.rotate(toCanvasRadians(obj.angle));
-        ctx.drawImage(bitmap, -w / 2, -h / 2, w, h);
-      } else {
-        ctx.drawImage(bitmap, x, y, w, h);
-      }
+      ctx.drawImage(bitmap, x, y, w, h);
       ctx.restore();
       bitmap.close?.();
     }
 
     static async #resolveImageBytes(obj, zipReader) {
-      if (!(obj?.bytes instanceof Uint8Array) || obj.bytes.length === 0) return null;
-      const isPdf = obj.bytes.length >= 5 &&
-        obj.bytes[0] === 0x25 &&
-        obj.bytes[1] === 0x50 &&
-        obj.bytes[2] === 0x44 &&
-        obj.bytes[3] === 0x46;
-      if (!isPdf) {
-        return { bytes: obj.bytes, mimeType: obj.mimeType || "image/png" };
+      const bytes = obj?.bytes;
+      const isPdfBytes = bytes instanceof Uint8Array && bytes.length >= 5 &&
+        bytes[0] === 0x25 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x44 &&
+        bytes[3] === 0x46;
+      // 非 PDF のプライマリメディアはそのまま使用する
+      if (bytes instanceof Uint8Array && bytes.length > 0 && !isPdfBytes) {
+        return { bytes, mimeType: obj.mimeType || "image/png" };
       }
-      if (!zipReader) return null;
-      const entries = zipReader.listEntries();
-      const pdfEntry = entries.find((e) =>
-        /\.pdf$/i.test(e.name) && e.uncompressedSize === obj.bytes.length
-      );
-      const match = pdfEntry?.name?.match(/pasted-image-(\d+)\.pdf$/i);
-      if (match?.[1]) {
-        const idNum = Number(match[1]);
-        for (
-          const cand of [
-            `Data/pasted-image-small-${idNum + 1}.png`,
-            `Data/pasted-image-small-${idNum}.png`,
-          ]
-        ) {
-          const pngBytes = await zipReader.readEntry(cand);
-          if (pngBytes?.length) return { bytes: pngBytes, mimeType: "image/png" };
+      // ImageArchive.thumbnailData / databaseThumbnailData 由来のサムネイルを最優先で使う
+      const thumbBytes = obj?.thumbnailBytes || obj?.fallbackBytes;
+      const thumbIsPdf = thumbBytes instanceof Uint8Array && thumbBytes.length >= 5 &&
+        thumbBytes[0] === 0x25 &&
+        thumbBytes[1] === 0x50 &&
+        thumbBytes[2] === 0x44 &&
+        thumbBytes[3] === 0x46;
+      if (thumbBytes instanceof Uint8Array && thumbBytes.length > 0 && !thumbIsPdf) {
+        return {
+          bytes: thumbBytes,
+          mimeType: obj?.thumbnailMimeType || obj?.fallbackMimeType || "image/png",
+        };
+      }
+      if (!isPdfBytes) return null;
+      // 従来の pasted-image-{n}.pdf → pasted-image-small-{n+1}.png ヒューリスティック
+      if (zipReader) {
+        const entries = zipReader.listEntries();
+        const pdfEntry = entries.find((e) =>
+          /\.pdf$/i.test(e.name) && e.uncompressedSize === bytes.length
+        );
+        const match = pdfEntry?.name?.match(/pasted-image-(\d+)\.pdf$/i);
+        if (match?.[1]) {
+          const idNum = Number(match[1]);
+          for (
+            const cand of [
+              `Data/pasted-image-small-${idNum + 1}.png`,
+              `Data/pasted-image-small-${idNum}.png`,
+            ]
+          ) {
+            const pngBytes = await zipReader.readEntry(cand);
+            if (pngBytes?.length) return { bytes: pngBytes, mimeType: "image/png" };
+          }
         }
+      }
+      // PDF 内の JPEG (/DCTDecode XObject) を直接抽出する
+      const jpeg = await CanvasRenderer.#extractDctJpegFromPdf(bytes);
+      if (jpeg) return { bytes: jpeg, mimeType: "image/jpeg" };
+      return null;
+    }
+
+    /**
+     * PDF バイト列から /DCTDecode の XObject stream (生 JPEG、または FlateDecode 併用) を抽出する
+     * @param {Uint8Array} pdfBytes
+     * @returns {Promise<Uint8Array | null>}
+     */
+    static async #extractDctJpegFromPdf(pdfBytes) {
+      if (!(pdfBytes instanceof Uint8Array) || pdfBytes.length < 16) return null;
+      const text = new TextDecoder("latin1").decode(pdfBytes);
+      const isJpeg = (b) =>
+        b instanceof Uint8Array && b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+      let idx = 0;
+      while ((idx = text.indexOf("/DCTDecode", idx)) !== -1) {
+        const streamIdx = text.indexOf("stream", idx + 10);
+        // "endstream" に誤マッチしないよう、直前が "end" でないことを確認する
+        if (
+          streamIdx === -1 || streamIdx - idx > 4096 ||
+          text.slice(streamIdx - 3, streamIdx) === "end"
+        ) {
+          idx += 10;
+          continue;
+        }
+        let dataStart = streamIdx + 6;
+        if (pdfBytes[dataStart] === 0x0d && pdfBytes[dataStart + 1] === 0x0a) dataStart += 2;
+        else if (pdfBytes[dataStart] === 0x0a || pdfBytes[dataStart] === 0x0d) dataStart += 1;
+        const endIdx = text.indexOf("endstream", dataStart);
+        if (endIdx === -1) {
+          idx += 10;
+          continue;
+        }
+        let raw = pdfBytes.subarray(dataStart, endIdx);
+        while (raw.length > 0 && (raw[raw.length - 1] === 0x0a || raw[raw.length - 1] === 0x0d)) {
+          raw = raw.subarray(0, raw.length - 1);
+        }
+        if (isJpeg(raw)) return new Uint8Array(raw);
+        const dictWindow = text.slice(Math.max(0, idx - 2048), streamIdx);
+        if (/FlateDecode/.test(dictWindow) && typeof DecompressionStream === "function") {
+          for (const mode of ["deflate", "deflate-raw"]) {
+            try {
+              const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream(mode));
+              const out = new Uint8Array(await new Response(stream).arrayBuffer());
+              if (isJpeg(out)) return out;
+            } catch {
+              // 次のモードを試す
+            }
+          }
+        }
+        idx = endIdx + 9;
       }
       return null;
     }
