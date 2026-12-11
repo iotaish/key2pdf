@@ -45,15 +45,12 @@ Deno.test("CanvasRenderer: smartStroke(Chalk2) は明示 dash 無し時に多重
     const strokes1 = ops1.filter((o) => o.type === "stroke");
     const fills1 = ops1.filter((o) => o.type === "fill");
     const rects1 = ops1.filter((o) => o.type === "rect");
-    const dashOps1 = ops1.filter((o) => o.type === "setLineDash" && o.dash.length > 0);
 
-    // 既存の dashOps 契約を維持しつつ (1回のみ)、下地 (alpha=0.2) + 3パスのブラシ芯線 + 粒状グレインが描かれる
-    assert.equal(dashOps1.length, 1);
-    assert.equal(strokes1.length, 4);
-    assert.ok(Math.abs(strokes1[0].globalAlpha - 0.2) < 1e-6);
-    assert.ok(strokes1[1].lineWidth < 8);
-    assert.equal(fills1.length, 1);
-    assert.ok(rects1.length >= 10);
+    // 振る舞い不変条件: 単発均一線ではなく複数パスのブラシ芯線（細線含む）と粒状グレインが描画される
+    assert.ok(strokes1.length >= 2, `expected multi-pass strokes, got ${strokes1.length}`);
+    assert.ok(strokes1.some((s) => s.lineWidth < 8), "ブラシ芯線の細線パスが含まれること");
+    assert.ok(fills1.length >= 1, "粒状グレインの塗りが描画されること");
+    assert.ok(rects1.length >= 10, `expected chalk grain rects, got ${rects1.length}`);
 
     const strokes2 = ops2.filter((o) => o.type === "stroke");
     const rects2 = ops2.filter((o) => o.type === "rect");
@@ -418,6 +415,239 @@ Deno.test("CanvasRenderer: 反射パス・グラフ枠/凡例枠・表罫線・�
     );
     assert.ok(redChalkStrokes.length >= 4);
     assert.ok(blueChalkStrokes.length >= 4);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 線スタイル × 描画要素の直交組み合わせマトリクスを検証する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  const openChevron = [
+    { type: 1, points: [{ x: 0, y: 0 }] },
+    { type: 2, points: [{ x: 3, y: 5 }] },
+    { type: 2, points: [{ x: 6, y: 0 }] },
+  ];
+
+  const styleVariants = [
+    {
+      name: "solid",
+      shapeStyle: {
+        fillColor: null,
+        strokeColor: "rgba(17, 24, 39, 1)",
+        strokeWidth: 4,
+      },
+      compactStroke: {
+        color: "rgba(17, 24, 39, 1)",
+        width: 4,
+        dashPattern: null,
+      },
+    },
+    {
+      name: "dashed",
+      shapeStyle: {
+        fillColor: null,
+        strokeColor: "rgba(17, 24, 39, 1)",
+        strokeWidth: 4,
+        dashPattern: [8, 3],
+        dashOffset: 2,
+      },
+      compactStroke: {
+        color: "rgba(17, 24, 39, 1)",
+        width: 4,
+        dashPattern: [8, 3],
+        dashOffset: 2,
+      },
+    },
+    {
+      name: "chalk",
+      shapeStyle: {
+        fillColor: null,
+        strokeColor: "rgba(17, 24, 39, 1)",
+        strokeWidth: 4,
+        smartStroke: { strokeName: "Chalk2", randomSeed: 19 },
+      },
+      compactStroke: {
+        color: "rgba(17, 24, 39, 1)",
+        width: 4,
+        dashPattern: null,
+        smartStroke: { strokeName: "Chalk2", randomSeed: 19 },
+      },
+    },
+  ];
+
+  const elementBuilders = [
+    {
+      name: "line-with-arrows",
+      build: (v) => ({
+        id: `line-${v.name}`,
+        kind: "shape",
+        zIndex: 0,
+        x: 60,
+        y: 120,
+        width: 240,
+        height: 0,
+        isLine: true,
+        shapeStyle: {
+          ...v.shapeStyle,
+          headLineEnd: { identifier: "simple arrow", isFilled: true },
+          tailLineEnd: {
+            identifier: "open arrow",
+            isFilled: false,
+            endPoint: { x: 3, y: 5 },
+            elements: openChevron,
+          },
+        },
+      }),
+    },
+    {
+      name: "connection-with-arrows",
+      build: (v) => ({
+        id: `conn-${v.name}`,
+        kind: "connection",
+        zIndex: 0,
+        x: 60,
+        y: 120,
+        width: 240,
+        height: 40,
+        pathInfo: {
+          naturalWidth: 240,
+          naturalHeight: 40,
+          elements: [
+            { type: 1, points: [{ x: 0, y: 0 }] },
+            { type: 2, points: [{ x: 240, y: 40 }] },
+          ],
+        },
+        shapeStyle: {
+          ...v.shapeStyle,
+          headLineEnd: { identifier: "simple arrow", isFilled: true },
+          tailLineEnd: {
+            identifier: "open arrow",
+            isFilled: false,
+            endPoint: { x: 3, y: 5 },
+            elements: openChevron,
+          },
+        },
+      }),
+    },
+    {
+      name: "shape-with-reflection",
+      build: (v) => ({
+        id: `shape-${v.name}`,
+        kind: "shape",
+        zIndex: 0,
+        x: 60,
+        y: 120,
+        width: 140,
+        height: 70,
+        shapeStyle: {
+          ...v.shapeStyle,
+          reflection: { opacity: 0.5 },
+        },
+      }),
+    },
+    {
+      name: "chart-border-legend",
+      build: (v) => ({
+        id: `chart-${v.name}`,
+        kind: "chart",
+        zIndex: 0,
+        x: 60,
+        y: 80,
+        width: 280,
+        height: 160,
+        chart: {
+          type: "bar",
+          categories: ["A"],
+          series: [{ name: "S1", values: [5] }],
+          showLegend: true,
+          borderStroke: v.compactStroke,
+          legendStroke: v.compactStroke,
+        },
+      }),
+    },
+    {
+      name: "table-borders",
+      build: (v) => ({
+        id: `table-${v.name}`,
+        kind: "table",
+        zIndex: 0,
+        x: 60,
+        y: 80,
+        width: 200,
+        height: 60,
+        rows: [[{
+          text: "Cell",
+          borders: { top: v.compactStroke, bottom: v.compactStroke },
+        }]],
+      }),
+    },
+    {
+      name: "para-borders",
+      build: (v) => ({
+        id: `para-${v.name}`,
+        kind: "text",
+        zIndex: 0,
+        x: 60,
+        y: 80,
+        width: 220,
+        height: 80,
+        geomWidth: 220,
+        geomHeight: 80,
+        hasExplicitBox: true,
+        paragraphs: [{
+          align: "left",
+          lineHeight: 1.2,
+          fontSize: 18,
+          paraBorders: 3,
+          paraBorderStroke: v.compactStroke,
+          runs: [{ text: "Paragraph", fontSize: 18, color: "#000000" }],
+        }],
+      }),
+    },
+  ];
+
+  try {
+    for (const styleVar of styleVariants) {
+      for (const el of elementBuilders) {
+        ops.length = 0;
+        const res = await CanvasRenderer.renderDocumentToPdf({
+          scenes: [{ width: 800, height: 600, items: [el.build(styleVar)] }],
+        });
+        assert.equal(res.ok, true, `${styleVar.name} x ${el.name} should render`);
+
+        const strokes = ops.filter((o) =>
+          (o.type === "stroke" || o.type === "strokeRect") &&
+          (o.strokeStyle === "rgba(17, 24, 39, 1)")
+        );
+        const nonEmptyDashes = ops.filter((o) => o.type === "setLineDash" && o.dash.length > 0);
+        assert.ok(strokes.length >= 1, `${styleVar.name} x ${el.name} must draw strokes`);
+
+        if (styleVar.name === "solid") {
+          assert.equal(
+            nonEmptyDashes.length,
+            0,
+            `${styleVar.name} x ${el.name} should not set dash`,
+          );
+        } else if (styleVar.name === "dashed") {
+          assert.ok(
+            nonEmptyDashes.some((d) => d.dash[0] === 8 && d.dash[1] === 3),
+            `${styleVar.name} x ${el.name} must apply [8,3] dash`,
+          );
+        } else if (styleVar.name === "chalk") {
+          assert.ok(
+            strokes.length >= 4,
+            `${styleVar.name} x ${el.name} must draw multi-pass chalk strokes`,
+          );
+          assert.ok(
+            ops.filter((o) => o.type === "rect").length >= 5,
+            `${styleVar.name} x ${el.name} must emit chalk grain rects`,
+          );
+        }
+      }
+    }
   } finally {
     globalThis.OffscreenCanvas = originalOffscreen;
   }

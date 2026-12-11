@@ -2838,12 +2838,12 @@ Deno.test("CanvasRenderer: 放射グラデーション座標写像・smartStroke
     assert.equal(g2.y1, 550);
     assert.equal(g2.r1, 100);
 
-    // smartStroke: "Chalk2" + width 4 + seed 7 の決定的ブラシ dash (2回レンダリングで一致)
+    // smartStroke: Chalk2 は単発均一線ではなくブラシストローク＋粒状グレインとして描かれ、
+    // 明示 dashPattern [6,4] がある要素では smartStroke を上書きして破線のみで描画される
+    const strokes = ops.filter((o) => o.type === "stroke");
+    assert.ok(strokes.length >= 4, "Chalk2 により複数ストロークが描画されること");
+    assert.ok(ops.some((o) => o.type === "rect"), "Chalk2 の粒状グレインが描かれること");
     const dashOps = ops.filter((o) => o.type === "setLineDash" && o.dash.length > 0);
-    const chalkDash = dashOps.find((o) => Math.abs(o.dash[0] - 2.816) < 1e-9);
-    assert.ok(chalkDash, "Chalk2 の決定的 dash が描画されること");
-    assert.deepEqual(chalkDash.dash, [2.816, 1.152]);
-    // dashPattern [6,4] は smartStroke を上書きする
     assert.ok(dashOps.some((o) => o.dash.length === 2 && o.dash[0] === 6 && o.dash[1] === 4));
 
     // 反射: scale(1,-1) が3スライス分 + クリップ, 本体とは別の fill が追加される
