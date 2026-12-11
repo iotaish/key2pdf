@@ -719,7 +719,9 @@
       ctx.translate(-cx, -cy);
     }
 
-    if (item.isLine || w === 0 || h === 0) {
+    if (item.isLine || Math.abs(w) <= 1e-4 || Math.abs(h) <= 1e-4) {
+      const lineW = Math.abs(w) <= 1e-4 ? 0 : w;
+      const lineH = Math.abs(h) <= 1e-4 ? 0 : h;
       if (strokeWidth > 0 && strokeColor) {
         ctx.strokeStyle = strokeColor;
         ctx.lineWidth = strokeWidth;
@@ -727,11 +729,11 @@
         if (style.dashPattern?.length) ctx.setLineDash(style.dashPattern);
         ctx.beginPath();
         ctx.moveTo(x, y);
-        ctx.lineTo(x + w, y + h);
+        ctx.lineTo(x + lineW, y + lineH);
         ctx.stroke();
         ctx.setLineDash([]);
 
-        const forwardAngle = Math.atan2(h, w);
+        const forwardAngle = Math.atan2(lineH, lineW);
         if (style.tailLineEnd) {
           drawArrowHead(
             ctx,
@@ -746,8 +748,8 @@
         if (style.headLineEnd) {
           drawArrowHead(
             ctx,
-            x + w,
-            y + h,
+            x + lineW,
+            y + lineH,
             forwardAngle,
             style.headLineEnd,
             strokeColor,

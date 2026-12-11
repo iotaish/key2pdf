@@ -1099,6 +1099,131 @@
   }
 
   /**
+   * 3次ベジェ曲線の 1 軸方向の厳密な [min, max] を求める
+   * @param {number} p0
+   * @param {number} p1
+   * @param {number} p2
+   * @param {number} p3
+   * @returns {[number, number]}
+   */
+  function cubicAxisBounds(p0, p1, p2, p3) {
+    const a = p3 - 3 * p2 + 3 * p1 - p0;
+    const b = p2 - 2 * p1 + p0;
+    const c = p1 - p0;
+    const ts = [0, 1];
+    if (Math.abs(a) < 1e-12) {
+      if (Math.abs(b) > 1e-12) {
+        const t = -c / (2 * b);
+        if (t > 0 && t < 1) ts.push(t);
+      }
+    } else {
+      const disc = b * b - a * c;
+      if (disc >= 0) {
+        const s = Math.sqrt(disc);
+        const t1 = (-b + s) / a;
+        const t2 = (-b - s) / a;
+        if (t1 > 0 && t1 < 1) ts.push(t1);
+        if (t2 > 0 && t2 < 1) ts.push(t2);
+      }
+    }
+    let min = Infinity;
+    let max = -Infinity;
+    for (const t of ts) {
+      const mt = 1 - t;
+      const v = mt * mt * mt * p0 + 3 * mt * mt * t * p1 + 3 * mt * t * t * p2 + t * t * t * p3;
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    return [min, max];
+  }
+
+  /**
+   * TSP.Path 要素列からベジェ曲線外接矩形の厳密な [minX, minY, width, height] を算出する
+   * @param {Array<object>} elements
+   * @returns {{ minX: number, minY: number, width: number, height: number } | null}
+   */
+  function computeExactPathBBox(elements) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let cx = 0;
+    let cy = 0;
+    let sx = 0;
+    let sy = 0;
+    let hasPoint = false;
+
+    const expand = (x, y) => {
+      hasPoint = true;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    };
+
+    for (const el of elements || []) {
+      const t = Number(el.type);
+      const pts = el.points || [];
+      if (t === 1 && pts[0]) {
+        cx = Number(pts[0].x || 0);
+        cy = Number(pts[0].y || 0);
+        sx = cx;
+        sy = cy;
+        expand(cx, cy);
+      } else if (t === 2 && pts[0]) {
+        cx = Number(pts[0].x || 0);
+        cy = Number(pts[0].y || 0);
+        expand(cx, cy);
+      } else if (t === 3 && pts.length >= 2) {
+        const x1 = Number(pts[0].x || 0);
+        const y1 = Number(pts[0].y || 0);
+        const x2 = Number(pts[1].x || 0);
+        const y2 = Number(pts[1].y || 0);
+        const [lx, hx] = cubicAxisBounds(
+          cx,
+          cx + (2 / 3) * (x1 - cx),
+          x2 + (2 / 3) * (x1 - x2),
+          x2,
+        );
+        const [ly, hy] = cubicAxisBounds(
+          cy,
+          cy + (2 / 3) * (y1 - cy),
+          y2 + (2 / 3) * (y1 - y2),
+          y2,
+        );
+        expand(lx, ly);
+        expand(hx, hy);
+        cx = x2;
+        cy = y2;
+      } else if (t === 4 && pts.length >= 3) {
+        const x1 = Number(pts[0].x || 0);
+        const y1 = Number(pts[0].y || 0);
+        const x2 = Number(pts[1].x || 0);
+        const y2 = Number(pts[1].y || 0);
+        const x3 = Number(pts[2].x || 0);
+        const y3 = Number(pts[2].y || 0);
+        const [lx, hx] = cubicAxisBounds(cx, x1, x2, x3);
+        const [ly, hy] = cubicAxisBounds(cy, y1, y2, y3);
+        expand(lx, ly);
+        expand(hx, hy);
+        cx = x3;
+        cy = y3;
+      } else if (t === 5) {
+        cx = sx;
+        cy = sy;
+      }
+    }
+
+    if (!hasPoint) return null;
+    return {
+      minX,
+      minY,
+      width: Math.max(0, maxX - minX),
+      height: Math.max(0, maxY - minY),
+    };
+  }
+
+  /**
    * 抽出したベジェ・パラメトリックパス要素を正規化する
    * @param {object} pathsource
    * @param {number} targetW
@@ -1115,12 +1240,27 @@
     const src = bps || clps;
 
     if (src?.path?.elements?.length) {
-      const elements = src.path.elements.map((el) => ({
+      let elements = src.path.elements.map((el) => ({
         type: Number(el.type),
         points: (el.points || []).map((pt) => ({ x: Number(pt.x || 0), y: Number(pt.y || 0) })),
       }));
-      const natW = Number(src.naturalSize?.width || 0);
-      const natH = Number(src.naturalSize?.height || 0);
+      let natW = Number(src.naturalSize?.width || 0);
+      let natH = Number(src.naturalSize?.height || 0);
+      if (!clps) {
+        // Keynote の BezierPathSource は elements を図形プロトタイプ固有座標 (例: 0..100 や 0..279.25) で保持し、
+        // naturalSize のみリサイズ後寸法へ更新するため、実際の曲線バウンディングボックスを基準座標とする
+        const bbox = computeExactPathBBox(elements);
+        if (bbox) {
+          if (Math.abs(bbox.minX) > 1e-4 || Math.abs(bbox.minY) > 1e-4) {
+            elements = elements.map((el) => ({
+              ...el,
+              points: el.points.map((pt) => ({ x: pt.x - bbox.minX, y: pt.y - bbox.minY })),
+            }));
+          }
+          if (bbox.width > 1e-4) natW = bbox.width;
+          if (bbox.height > 1e-4) natH = bbox.height;
+        }
+      }
       return {
         isConnection: Boolean(clps),
         elements,
@@ -1659,10 +1799,24 @@
           }
 
           // テキストボックスは geometry.size が (0,0) でも naturalSize に実寸が入っている
+          const lineEps = 1e-4;
           const hasExplicitZeroLine = !isTextBox && geom?.size &&
-            ((geomW > 0 && geomH === 0) || (geomW === 0 && geomH > 0));
-          const resolvedW = geomW > 0 ? geomW : natW > 0 ? natW : sceneW;
-          const resolvedH = hasExplicitZeroLine ? geomH : geomH > 0 ? geomH : natH > 0 ? natH : 48;
+            ((geomW > lineEps && Math.abs(geomH) <= lineEps) ||
+              (Math.abs(geomW) <= lineEps && geomH > lineEps));
+          const resolvedW = hasExplicitZeroLine && Math.abs(geomW) <= lineEps
+            ? 0
+            : geomW > 0
+            ? geomW
+            : natW > 0
+            ? natW
+            : sceneW;
+          const resolvedH = hasExplicitZeroLine && Math.abs(geomH) <= lineEps
+            ? 0
+            : geomH > 0
+            ? geomH
+            : natH > 0
+            ? natH
+            : 48;
 
           const pos = applyParentTransform(
             rawX,
@@ -1975,8 +2129,9 @@
             });
           }
 
-          const hasExplicitBox = geomW > 0 && geomH > 0;
-          const isAutoSizedShapeText = Boolean(richText) && (geomW === 0 || geomH === 0) &&
+          const hasExplicitBox = geomW > 1e-4 && geomH > 1e-4;
+          const isAutoSizedShapeText = Boolean(richText) &&
+            (geomW <= 1e-4 || geomH <= 1e-4) &&
             !hasExplicitZeroLine;
 
           if (hasVisibleShape && !isAutoSizedShapeText) {
