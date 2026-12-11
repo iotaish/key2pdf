@@ -3717,6 +3717,10 @@ Deno.test("Spec Table Banding/RichText: TableStyleArchive(6003) bandedRows/bande
       kind: "number",
       value: 7,
     }]);
+    const rowB2 = encodeTstTileRowCells([{ kind: "string", stringId: 1 }, {
+      kind: "number",
+      value: 8,
+    }]);
 
     const iwa = buildIwaBytes(rt, [
       {
@@ -3765,7 +3769,7 @@ Deno.test("Spec Table Banding/RichText: TableStyleArchive(6003) bandedRows/bande
         messages: [{
           type: 6000,
           data: {
-            super: { geometry: { position: { x: 40, y: 200 }, size: { width: 300, height: 80 } } },
+            super: { geometry: { position: { x: 40, y: 200 }, size: { width: 300, height: 120 } } },
             tableModel: ref(61),
           },
         }],
@@ -3775,7 +3779,7 @@ Deno.test("Spec Table Banding/RichText: TableStyleArchive(6003) bandedRows/bande
         messages: [{
           type: 6001,
           data: {
-            numberOfRows: 2,
+            numberOfRows: 3,
             numberOfColumns: 2,
             numberOfHeaderRows: 1,
             baseDataStore: {
@@ -3839,6 +3843,13 @@ Deno.test("Spec Table Banding/RichText: TableStyleArchive(6003) bandedRows/bande
                 storageVersion: 5,
                 cellStorageBuffer: rowB1.cellStorageBuffer,
                 cellOffsets: rowB1.cellOffsets,
+              },
+              {
+                tileRowIndex: 2,
+                cellCount: 2,
+                storageVersion: 5,
+                cellStorageBuffer: rowB2.cellStorageBuffer,
+                cellOffsets: rowB2.cellOffsets,
               },
             ],
           },
@@ -3957,10 +3968,16 @@ Deno.test("Spec Table Banding/RichText: TableStyleArchive(6003) bandedRows/bande
         o.fillStyle === "#ffffff"
       ),
     );
-    // tableStyle 未設定の表Bでは従来どおり奇数行にゼブラ (#e5e7eb) が塗られる
+    // tableStyle 未設定の表Bでは第1本文行(y=240)が白、第2本文行(y=280)に既定ゼブラ色 (#e5e7eb) が塗られる
     assert.ok(
       ops.some((o) =>
         o.type === "fillRect" && o.x === 40 && o.y === 240 && o.w === 150 && o.h === 40 &&
+        o.fillStyle === "#ffffff"
+      ),
+    );
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 40 && o.y === 280 && o.w === 150 && o.h === 40 &&
         o.fillStyle === "#e5e7eb"
       ),
     );
@@ -5888,5 +5905,346 @@ Deno.test("Spec Wave 2h: 監査バグ修正 (tsdFillNull継承保持・strokeNul
     globalThis.ManabaExtIworkParser = originalParser;
     globalThis.OffscreenCanvas = originalOffscreen;
     globalThis.createImageBitmap = originalCreateImageBitmap;
+  }
+});
+
+Deno.test("Wire Schema Reality Check: TST.TableModelArchive v5 richTextTable(0x10)・styleTable(0x20/0x40)・mergeOwner.formulaStore・交互行/個別セル背景色を検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  // 実 Keynote v5 cellStorageBuffer (flags: 0x01/0x08/0x10/0x20/0x40/0x1000/0x2000) エンコーダ
+  const encodeV5RichOrStyledCell = (spec) => {
+    const parts = [];
+    let flags = 0;
+    const header = new Uint8Array(12);
+    header[0] = 5;
+    if (spec.kind === "empty") {
+      header[1] = 0;
+    } else if (spec.kind === "number") {
+      header[1] = 2;
+      flags |= 0x01;
+      const dec = new Uint8Array(16);
+      const dv = new DataView(dec.buffer);
+      dv.setUint32(0, spec.value >>> 0, true);
+      dec[14] = (6176 & 0x7f) << 1;
+      dec[15] = (6176 >>> 7) & 0x7f;
+      parts.push(dec);
+    } else if (spec.kind === "string") {
+      header[1] = 3;
+      flags |= 0x08;
+      const b = new Uint8Array(4);
+      new DataView(b.buffer).setUint32(0, spec.stringId >>> 0, true);
+      parts.push(b);
+    } else if (spec.kind === "richText") {
+      header[1] = 9;
+      flags |= 0x10;
+      const b = new Uint8Array(4);
+      new DataView(b.buffer).setUint32(0, spec.richTextId >>> 0, true);
+      parts.push(b);
+    }
+    if (spec.cellStyleId !== undefined) {
+      flags |= 0x20;
+      const b = new Uint8Array(4);
+      new DataView(b.buffer).setUint32(0, spec.cellStyleId >>> 0, true);
+      parts.push(b);
+    }
+    if (spec.textStyleId !== undefined) {
+      flags |= 0x40;
+      const b = new Uint8Array(4);
+      new DataView(b.buffer).setUint32(0, spec.textStyleId >>> 0, true);
+      parts.push(b);
+    }
+    if (spec.baseFmtId !== undefined) {
+      flags |= 0x1000;
+      const b = new Uint8Array(4);
+      new DataView(b.buffer).setUint32(0, spec.baseFmtId >>> 0, true);
+      parts.push(b);
+    }
+    if (spec.numberFmtId !== undefined) {
+      flags |= 0x2000;
+      const b = new Uint8Array(4);
+      new DataView(b.buffer).setUint32(0, spec.numberFmtId >>> 0, true);
+      parts.push(b);
+    }
+    new DataView(header.buffer).setUint32(8, flags >>> 0, true);
+    return concatBytes([header, ...parts]);
+  };
+
+  const encodeV5Row = (cellSpecs) => {
+    const offsets = new Uint16Array(cellSpecs.length);
+    const chunks = [];
+    let cursor = 0;
+    for (let c = 0; c < cellSpecs.length; c++) {
+      if (!cellSpecs[c]) {
+        offsets[c] = 0xffff;
+        continue;
+      }
+      offsets[c] = cursor;
+      const rec = encodeV5RichOrStyledCell(cellSpecs[c]);
+      chunks.push(rec);
+      cursor += rec.length;
+    }
+    return {
+      cellStorageBuffer: concatBytes(chunks),
+      cellOffsets: new Uint8Array(offsets.buffer, offsets.byteOffset, offsets.byteLength),
+    };
+  };
+
+  try {
+    const r0 = encodeV5Row([
+      { kind: "richText", richTextId: 1, cellStyleId: 1, textStyleId: 2 },
+      { kind: "string", stringId: 1, cellStyleId: 1, textStyleId: 2 },
+      { kind: "empty", cellStyleId: 1 },
+    ]);
+    const r1 = encodeV5Row([
+      { kind: "string", stringId: 2 },
+      { kind: "string", stringId: 3, cellStyleId: 3 },
+      { kind: "number", value: 32768, numberFmtId: 4 },
+    ]);
+    const r2 = encodeV5Row([
+      { kind: "string", stringId: 5 },
+      { kind: "string", stringId: 6 },
+      { kind: "string", stringId: 7 },
+    ]);
+
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3), isSlideNumberVisible: false } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(10)] } }] },
+      {
+        id: 10,
+        messages: [{
+          type: 6000,
+          data: {
+            super: { geometry: { position: { x: 40, y: 40 }, size: { width: 450, height: 180 } } },
+            tableModel: ref(11),
+          },
+        }],
+      },
+      {
+        id: 11,
+        messages: [{
+          type: 6001,
+          data: {
+            numberOfRows: 3,
+            numberOfColumns: 3,
+            numberOfHeaderRows: 1,
+            tableStyle: ref(20),
+            bodyCellStyle: ref(21),
+            headerRowStyle: ref(21),
+            baseDataStore: {
+              tiles: { tileSize: 256, tiles: [{ tileid: 0, tile: ref(12) }] },
+              stringTable: ref(13),
+              richTextTable: ref(14),
+              styleTable: ref(15),
+              formatTable: ref(16),
+            },
+            mergeOwner: {
+              formulaStore: {
+                formulas: [{
+                  formulaIndex: 0,
+                  formula: {
+                    aSTNodeArray: {
+                      aSTNode: [{
+                        aSTNodeType: 67,
+                        aSTColonTract: {
+                          absoluteColumn: [{ rangeBegin: 1, rangeEnd: 2 }],
+                          absoluteRow: [{ rangeBegin: 0 }],
+                        },
+                      }],
+                    },
+                  },
+                }],
+              },
+            },
+          },
+        }],
+      },
+      {
+        id: 12,
+        messages: [{
+          type: 6002,
+          data: {
+            rowInfos: [
+              { tileRowIndex: 0, cellCount: 3, ...r0 },
+              { tileRowIndex: 1, cellCount: 3, ...r1 },
+              { tileRowIndex: 2, cellCount: 3, ...r2 },
+            ],
+          },
+        }],
+      },
+      {
+        id: 13,
+        messages: [{
+          type: 6005,
+          data: {
+            entries: [
+              { key: 1, string: "結合見出し" },
+              { key: 2, string: "B1" },
+              { key: 3, string: "強調セル" },
+              { key: 4, string: "D1" },
+              { key: 5, string: "B2" },
+              { key: 6, string: "C2" },
+              { key: 7, string: "D2" },
+            ],
+          },
+        }],
+      },
+      {
+        id: 14,
+        messages: [{
+          type: 6005,
+          data: {
+            entries: [{ key: 1, richTextPayload: ref(30) }],
+          },
+        }],
+      },
+      {
+        id: 16,
+        messages: [{
+          type: 6005,
+          data: {
+            entries: [{ key: 4, format: { formatType: 256, showThousandsSeparator: true } }],
+          },
+        }],
+      },
+      {
+        id: 30,
+        messages: [{
+          type: 6218,
+          data: {
+            cellid: { packedData: 0x00ffffff }, // sentinel cellid → cellStorageBuffer key で解決
+            storage: ref(31),
+          },
+        }],
+      },
+      {
+        id: 31,
+        messages: [{
+          type: 2001,
+          data: {
+            text: ["10^2"],
+            tableCharStyle: {
+              entries: [{ characterIndex: 3, object: ref(32) }],
+            },
+          },
+        }],
+      },
+      {
+        id: 32,
+        messages: [{
+          type: 2021,
+          data: { charProperties: { superscript: 1 } },
+        }],
+      },
+      {
+        id: 15,
+        messages: [{
+          type: 6005,
+          data: {
+            entries: [
+              { key: 1, reference: ref(40) }, // 青ヘッダ塗り
+              { key: 2, reference: ref(41) }, // 白文字スタイル (richText の defaultParaStyleId にも適用)
+              { key: 3, reference: ref(42) }, // 個別セル赤系塗り
+            ],
+          },
+        }],
+      },
+      {
+        id: 40,
+        messages: [{
+          type: 6004,
+          data: { cellProperties: { cellFill: { color: { r: 0.2, g: 0.4, b: 0.8, a: 1 } } } },
+        }],
+      },
+      {
+        id: 41,
+        messages: [{
+          type: 2022,
+          data: {
+            charProperties: {
+              fontSize: 22,
+              fontColor: { r: 1, g: 1, b: 1, a: 1 },
+            },
+            paraProperties: { alignment: 2 },
+          },
+        }],
+      },
+      {
+        id: 42,
+        messages: [{
+          type: 6004,
+          data: { cellProperties: { cellFill: { color: { r: 0.9, g: 0.7, b: 0.7, a: 1 } } } },
+        }],
+      },
+      {
+        id: 20,
+        messages: [{
+          type: 6003,
+          data: {
+            tableProperties: {
+              bandedRows: true,
+              bandedFill: { color: { r: 0.85, g: 0.85, b: 0.85, a: 1 } },
+            },
+          },
+        }],
+      },
+      // bodyCellStyle: 空 cellFill ({}) → 透過しつつ交互行 bandedFill を維持
+      {
+        id: 21,
+        messages: [{
+          type: 6004,
+          data: { cellProperties: { cellFill: {} } },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Document.iwa": iwa } });
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const tbl = doc.scenes[0].items.find((i) => i.kind === "table");
+    assert.ok(tbl);
+    assert.equal(tbl.rows[0][0], "10^2");
+    assert.equal(tbl.rows[1][2], "32,768");
+    assert.ok(tbl.richCells[0][0], "flags & 0x10 の richTextTable セルが抽出されること");
+    assert.equal(tbl.richCells[0][0].paragraphs[0].runs[0].color, "rgba(255, 255, 255, 1)");
+    assert.deepEqual(tbl.merges, [{ row: 0, col: 1, rowSpan: 1, colSpan: 2 }]);
+    assert.equal(tbl.cellStyles[0][0].fillColor, "rgba(51, 102, 204, 1)");
+    assert.equal(tbl.cellStyles[1][1].fillColor, "rgba(229, 178, 178, 1)");
+    assert.equal(tbl.cellStyles[2][0].transparentFill, true);
+    assert.equal(tbl.cellStyles[2][0].cellTransparentFill, false);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+    // r=0 は青ヘッダ塗り・結合幅 300px、r=1(第1本文行)は個別赤塗りのみで他セルは透過、r=2(第2本文行)は bandedFill
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.y === 40 && o.fillStyle === "rgba(51, 102, 204, 1)"
+      ),
+    );
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 190 && o.y === 40 && o.w === 300 &&
+        o.fillStyle === "rgba(51, 102, 204, 1)"
+      ),
+    );
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.y === 100 && o.fillStyle === "rgba(229, 178, 178, 1)"
+      ),
+    );
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.y === 160 && o.fillStyle === "rgba(217, 217, 217, 1)"
+      ),
+    );
+    assert.equal(ops.some((o) => o.type === "fillRect" && o.y === 100 && o.x === 40), false);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
   }
 });

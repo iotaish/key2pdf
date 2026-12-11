@@ -159,9 +159,16 @@
             const customSt = table.cellStyles?.[r]?.[c] || null;
             const isHeader = r < (table.headerRows || 0) || c < (table.headerColumns || 0);
             const alternating = table.alternatingRows !== false;
-            const isZebra = alternating && !isHeader && r % 2 === 1;
+            const bodyRowIndex = r - (table.headerRows || 0);
+            const isZebra = alternating && !isHeader && bodyRowIndex >= 0 && bodyRowIndex % 2 === 1;
 
-            if (!(customSt?.transparentFill === true && !cellObj?.fillColor)) {
+            const hasExplicitFill = Boolean(
+              customSt?.fillGradient || cellObj?.fillColor || customSt?.fillColor,
+            );
+            // bodyCellStyle が空 cellFill ({}) を持つ場合でも、交互行有効時は奇数本文行に bandedFillColor を適用する
+            const skipZebraFallback = customSt?.cellTransparentFill === true ||
+              (customSt?.transparentFill === true && !isZebra);
+            if (hasExplicitFill || !skipZebraFallback) {
               const gradFill = customSt?.fillGradient
                 ? buildCanvasFillStyle(ctx, customSt, curX, curY, drawW, drawH)
                 : null;
@@ -220,6 +227,9 @@
                   align: cellAlign,
                   lineHeight: 1.2,
                   fontSize: cellFs,
+                  tabs: customSt?.tabs || null,
+                  defaultTabStops: Number(customSt?.defaultTabStops || 0),
+                  decimalTab: customSt?.decimalTab || null,
                   runs: [{
                     text: lineText,
                     fontSize: cellFs,
