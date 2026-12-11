@@ -498,14 +498,14 @@ export const FIELD_COVERAGE_MANIFEST = {
     ignored: [],
   },
   "TSWP.NumberAttachmentArchive": {
-    supported: ["super", "stringValue"],
+    supported: ["super", "stringValue", "numberFormat", "numberFormatName"],
     deferred: [],
-    ignored: ["numberFormat", "numberFormatName"],
+    ignored: [],
   },
   "TSWP.TextualAttachmentArchive": {
-    supported: ["stringEquivalent"],
+    supported: ["stringEquivalent", "kind"],
     deferred: [],
-    ignored: ["kind"],
+    ignored: [],
   },
   "TSD.DrawableArchive": {
     supported: ["geometry", "parent", "title", "titleHidden", "hyperlinkUrl"],
