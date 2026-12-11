@@ -284,10 +284,12 @@
       const endY = Number.isFinite(Number(lineEnd.endPoint?.y))
         ? Number(lineEnd.endPoint.y)
         : bounds.minY;
-      // 塗りつぶし矢尻では軸線を endPoint まで食い込ませないよう (tipY - endY) 分だけセットバックする。
-      // 非塗りつぶし (open arrow・T バー等) では軸線を先端まで伸ばし、矢尻の頂点で接続する
+      // セットバックは常に (tipY - endY) から導く。open arrow (endPoint が先端頂点) や
+      // T バー (endPoint がバー上) は tipY - endY = 0 となり軸線は先端まで伸びる一方、
+      // 中空の閉形状 (hollow circle / hollow diamond など isFilled: false, endPoint が基部)
+      // では endPoint までセットバックし、軸線が中空内部を横切らないようにする
       const isFilled = lineEnd.isFilled !== false;
-      const rawSetback = isFilled ? Math.max(0, (tipY - endY) * scale) : 0;
+      const rawSetback = Math.max(0, (tipY - endY) * scale);
       // 塗りつぶし矢尻の接続境界でサブピクセル隙間が出ないよう最小限 (0.5px) の重なりを残す
       const seamOverlap = isFilled && rawSetback > 1 ? Math.min(0.5, rawSetback * 0.1) : 0;
       return {

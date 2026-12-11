@@ -2332,9 +2332,30 @@ Deno.test("CanvasRenderer: LineEndArchiveのelementsとendPointから矢尻形�
             },
           },
           {
-            id: "open-chevron",
+            id: "hollow-diamond",
             kind: "shape",
             zIndex: 1,
+            x: 100,
+            y: 600,
+            width: 300,
+            height: 0,
+            angle: 0,
+            isLine: true,
+            shapeStyle: {
+              strokeColor: "rgba(0, 0, 0, 1)",
+              strokeWidth: 5, // targetSpan=18, scale=3
+              headLineEnd: {
+                identifier: "hollow diamond",
+                isFilled: false,
+                endPoint: { x: 3, y: 0 }, // tipY-endY=6 → setback = 6*3 = 18 (中空内部を横切らない)
+                elements: diamondPath,
+              },
+            },
+          },
+          {
+            id: "open-chevron",
+            kind: "shape",
+            zIndex: 2,
             x: 100,
             y: 400,
             width: 300,
@@ -2366,6 +2387,20 @@ Deno.test("CanvasRenderer: LineEndArchiveのelementsとendPointから矢尻形�
     assert.ok(line1End && Math.abs(line1End.x - 391.5) < 0.01);
     // filled circle の bezierCurveTo が描画されていること
     assert.equal(ops.filter((o) => o.type === "bezierCurveTo").length, 4);
+
+    // hollow diamond (isFilled: false, endPoint=(3,0), tipY=6) は tipY-endY 由来で
+    // setback=18 となり、軸線は先端 (400,600) まで伸びず後頂点 (382,600) で止まる
+    const line3Move = ops.find((o) =>
+      o.type === "moveTo" && o.y === 600 && Math.abs(o.x - 100) < 0.01
+    );
+    const line3End = ops.find((o) =>
+      o.type === "lineTo" && o.y === 600 && Math.abs(o.x - 382) < 0.01
+    );
+    assert.ok(line3Move);
+    assert.ok(line3End);
+    assert.ok(!ops.some((o) => o.type === "lineTo" && o.y === 600 && Math.abs(o.x - 400) < 0.01));
+    // hollow diamond は塗りつぶされず stroke で描かれる (fill は filled な 2 矢尻のみ)
+    assert.equal(ops.filter((o) => o.type === "fill").length, 2);
 
     // open arrow (endPoint = (3,5)) はセットバック 0 で先端まで描かれ、矢尻は stroke で描画される
     const line2Move = ops.find((o) => o.type === "moveTo" && o.y === 400);
