@@ -104,6 +104,107 @@
     return `${italic}${weightPrefix}${fontSize}px ${family}`;
   }
 
+  /**
+   * buildFont と同じ規則で、ランの実効フォントサイズを返す (上付き/下付きは縮小適用済み)
+   * @param {object} run
+   * @returns {number}
+   */
+  function effectiveRunFontSize(run) {
+    const base = Math.max(10, Number(run?.fontSize) || 22);
+    return run?.superscript === 1 || run?.superscript === 2
+      ? Math.max(8, Math.round(base * 0.65))
+      : base;
+  }
+
+  // プロポーショナル詰め (palt) 対象の全角括弧・句読点
+  // 開き括弧は em の右半分、閉じ括弧・句読点は em の左半分に実インクがあるため、
+  // アドバンスを半分に詰めても見た目の重なりが生じない
+  const PALT_OPEN_CHARS = "（「『【〔〈《";
+  const PALT_CLOSE_CHARS = "）」』】〕〉》、。";
+
+  /**
+   * 全角括弧・句読点 (palt 詰め対象) かどうか
+   * @param {string} ch
+   * @returns {boolean}
+   */
+  function isPaltChar(ch) {
+    return PALT_OPEN_CHARS.includes(ch) || PALT_CLOSE_CHARS.includes(ch);
+  }
+
+  /**
+   * 1 文字の自然幅を取得する (charCache があればキャッシュ経由)
+   */
+  function charWidthOf(ctx, font, ch, charCache) {
+    if (!charCache) return Number(ctx.measureText(ch).width) || 0;
+    const key = `${font}\0${ch}`;
+    let w = charCache.get(key);
+    if (w === undefined) {
+      w = Number(ctx.measureText(ch).width) || 0;
+      charCache.set(key, w);
+    }
+    return w;
+  }
+
+  /**
+   * ラン文字列の描画幅を返す。tracking (フォントサイズに対する em 比率) の加算と
+   * palt 対象文字の半詰めを measureText の自然幅に織り込む
+   * @param {object} ctx
+   * @param {object} run
+   * @param {string} text
+   * @param {Map<string, number>} [charCache]
+   * @returns {number}
+   */
+  function measureRunText(ctx, run, text, charCache) {
+    const str = String(text || "");
+    if (!str) return 0;
+    let w = Number(ctx.measureText(str).width) || 0;
+    const chars = Array.from(str);
+    const tracking = Number(run?.tracking) || 0;
+    if (tracking !== 0) {
+      // TSWP の tracking は fontSize に対する比率 (0.05 = +5% em) なので glyph ごとに加算する
+      w += tracking * effectiveRunFontSize(run) * chars.length;
+    }
+    for (const ch of chars) {
+      if (isPaltChar(ch)) w -= 0.5 * charWidthOf(ctx, ctx.font, ch, charCache);
+    }
+    return w;
+  }
+
+  /**
+   * 現在位置 pos より大きい次のタブストップを返す (なければ null)
+   * @param {number} pos
+   * @param {Array<{ pos: number, alignment: number, leader: string }> | null} tabs
+   * @returns {number | null}
+   */
+  function nextTabStop(pos, tabs) {
+    if (Array.isArray(tabs)) {
+      let best = null;
+      for (const t of tabs) {
+        const p = Number(t?.pos);
+        if (Number.isFinite(p) && p > pos && (best === null || p < best)) best = p;
+      }
+      return best;
+    }
+    return null;
+  }
+
+  /**
+   * タブのアドバンス幅を返す。次のタブストップ > pos、なければデフォルトタブ間隔にフォールバック
+   * @param {number} pos 行頭からの現在位置
+   * @param {Array<{ pos: number, alignment: number, leader: string }> | null} tabs
+   * @param {number} defaultTabStops
+   * @param {number} fontSize
+   * @returns {number}
+   */
+  function tabAdvanceWidth(pos, tabs, defaultTabStops, fontSize) {
+    const stop = nextTabStop(pos, tabs);
+    if (stop !== null) return Math.max(0, stop - pos);
+    const interval = Number.isFinite(defaultTabStops) && defaultTabStops > 0
+      ? defaultTabStops
+      : Math.max(24, (Number(fontSize) || 24) * 3);
+    return (Math.floor(pos / interval) + 1) * interval - pos;
+  }
+
   function toCanvasRadians(angleDegrees) {
     return (-(Number(angleDegrees) || 0) * Math.PI) / 180;
   }
@@ -1244,22 +1345,50 @@
     };
   }
 
-  function collectCharEntries(ctx, font, text, totalWidth, charCache) {
+  function collectCharEntries(
+    ctx,
+    font,
+    text,
+    totalWidth,
+    charCache,
+    run,
+    tabs,
+    defaultTabStops,
+    runStartPos = 0,
+  ) {
     const chars = Array.from(String(text || ""));
     if (chars.length === 0) return [];
     ctx.font = font;
-    const rawWidths = chars.map((ch) => {
-      const key = `${font}\0${ch}`;
-      let w = charCache.get(key);
-      if (w === undefined) {
-        w = Number(ctx.measureText(ch).width) || 0;
-        charCache.set(key, w);
-      }
+    const rawWidths = chars.map((ch) => charWidthOf(ctx, font, ch, charCache));
+    // tracking (em 比率) を glyph ごとに加算し、palt 対象文字は半分に詰める
+    const tracking = Number(run?.tracking) || 0;
+    const trackExtra = tracking !== 0 ? tracking * effectiveRunFontSize(run) : 0;
+    const adjWidths = chars.map((ch, i) => {
+      if (ch === "\t") return 0;
+      let w = rawWidths[i];
+      if (run && isPaltChar(ch)) w *= 0.5;
+      if (trackExtra !== 0) w += trackExtra;
       return w;
     });
-    const rawSum = rawWidths.reduce((s, w) => s + w, 0);
+    // タブのアドバンスは行頭からの累積位置 (runStartPos + ここまでの幅) で次のタブストップを求める
+    if (chars.some((c) => c === "\t")) {
+      let pos = Number(runStartPos) || 0;
+      const fs = run ? effectiveRunFontSize(run) : 20;
+      for (let i = 0; i < chars.length; i++) {
+        if (chars[i] === "\t") {
+          adjWidths[i] = tabAdvanceWidth(
+            pos,
+            Array.isArray(tabs) ? tabs : null,
+            Number(defaultTabStops) || 0,
+            fs,
+          );
+        }
+        pos += adjWidths[i];
+      }
+    }
+    const rawSum = adjWidths.reduce((s, w) => s + w, 0);
     const scale = rawSum > 0 && totalWidth > 0 ? totalWidth / rawSum : 1;
-    return chars.map((ch, idx) => ({ ch, width: rawWidths[idx] * scale }));
+    return chars.map((ch, idx) => ({ ch, width: adjWidths[idx] * scale }));
   }
 
   function drawTableItem(ctx, table, textLines = null, charCache = new Map()) {
@@ -1400,7 +1529,10 @@
       if (ch === "\u2028" || ch === "\r") {
         tokens.push({ text: ch, isBreak: true });
         i++;
-      } else if (ch === " " || ch === "\t") {
+      } else if (ch === "\t") {
+        tokens.push({ text: ch, isTab: true });
+        i++;
+      } else if (ch === " ") {
         tokens.push({ text: ch, isSpace: true });
         i++;
       } else if (/[A-Za-z0-9_'".,!?;:\-/]/.test(ch)) {
@@ -1421,7 +1553,7 @@
   /**
    * ラン配列をワードラップ・日本語禁則を考慮して描画行リストへ変換する
    */
-  function wrapStyledParagraph(ctx, para, maxWidth, fallbackFontSize = 24) {
+  function wrapStyledParagraph(ctx, para, maxWidth, fallbackFontSize = 24, charCache = new Map()) {
     const baseRuns = para.runs || [];
     const defaultFs = Math.max(10, Number(para.fontSize) || Number(fallbackFontSize) || 24);
     if (baseRuns.length === 0) {
@@ -1457,12 +1589,17 @@
     let currentLineWidth = 0;
     let currentMaxFs = 0;
 
+    const paraTabs = Array.isArray(para.tabs) ? para.tabs : null;
+    const paraDefaultTab = Number(para.defaultTabStops) || 0;
+
     const pushCurrentLine = () => {
       lines.push({
         runs: currentLineRuns,
         width: currentLineWidth,
         maxFontSize: currentMaxFs || defaultFs,
         lineIndexInPara: lines.length,
+        tabs: paraTabs,
+        defaultTabStops: paraDefaultTab,
       });
       currentLineRuns = [];
       currentLineWidth = 0;
@@ -1494,7 +1631,21 @@
           continue;
         }
 
-        const tokW = ctx.measureText(tok.text).width;
+        // タブは次のタブストップ (行頭からの現在位置基準) まで進める
+        if (tok.isTab) {
+          let tabAdv = tabAdvanceWidth(currentLineWidth, paraTabs, paraDefaultTab, runFs);
+          if (
+            currentLineWidth + tabAdv > lineMaxWidth(lines.length) &&
+            currentLineRuns.length > 0
+          ) {
+            pushCurrentLine();
+            tabAdv = tabAdvanceWidth(0, paraTabs, paraDefaultTab, runFs);
+          }
+          appendPiece(run, font, runFs, tok.text, tabAdv);
+          continue;
+        }
+
+        const tokW = measureRunText(ctx, run, tok.text, charCache);
         const maxW = lineMaxWidth(lines.length);
 
         if (
@@ -1516,7 +1667,7 @@
               const popped = lastRun.text.slice(-1);
               lastRun.text = lastRun.text.slice(0, -1);
               ctx.font = lastRun.font;
-              const newW = ctx.measureText(lastRun.text).width;
+              const newW = measureRunText(ctx, lastRun, lastRun.text, charCache);
               currentLineWidth -= lastRun.width - newW;
               lastRun.width = newW;
               carriedText = popped;
@@ -1528,7 +1679,7 @@
           pushCurrentLine();
           if (carriedText && carriedRun) {
             ctx.font = carriedRun.font;
-            const cw = ctx.measureText(carriedText).width;
+            const cw = measureRunText(ctx, carriedRun, carriedText, charCache);
             appendPiece(
               carriedRun._runRef || carriedRun,
               carriedRun.font,
@@ -1545,9 +1696,9 @@
           let seg = "";
           for (const ch of tok.text) {
             const nextSeg = seg + ch;
-            const segW = ctx.measureText(nextSeg).width;
+            const segW = measureRunText(ctx, run, nextSeg, charCache);
             if (segW > lineMaxWidth(lines.length) && seg.length > 0) {
-              appendPiece(run, font, runFs, seg, ctx.measureText(seg).width);
+              appendPiece(run, font, runFs, seg, measureRunText(ctx, run, seg, charCache));
               pushCurrentLine();
               seg = ch;
             } else {
@@ -1555,7 +1706,7 @@
             }
           }
           if (seg) {
-            appendPiece(run, font, runFs, seg, ctx.measureText(seg).width);
+            appendPiece(run, font, runFs, seg, measureRunText(ctx, run, seg, charCache));
           }
           continue;
         }
@@ -1567,7 +1718,11 @@
           currentLineRuns.length > 0
         ) {
           const nextTok = tokens[tIdx + 1];
-          const nextW = nextTok.isBreak ? 0 : ctx.measureText(nextTok.text).width;
+          const nextW = nextTok.isBreak
+            ? 0
+            : nextTok.isTab
+            ? tabAdvanceWidth(currentLineWidth + tokW, paraTabs, paraDefaultTab, runFs)
+            : measureRunText(ctx, run, nextTok.text, charCache);
           if (currentLineWidth + tokW + nextW > lineMaxWidth(lines.length)) {
             pushCurrentLine();
           }
@@ -1667,11 +1822,11 @@
     };
   }
 
-  function measureUnwrappedLineWidth(ctx, para) {
+  function measureUnwrappedLineWidth(ctx, para, charCache = new Map()) {
     let total = 0;
     for (const run of para.runs || []) {
       ctx.font = buildFont(run);
-      total += ctx.measureText(String(run.text || "")).width;
+      total += measureRunText(ctx, run, String(run.text || ""), charCache);
     }
     return total;
   }
@@ -1757,7 +1912,7 @@
         firstSeen = true;
         prevAfter = Math.max(0, Number(para.spaceAfter) || 0);
 
-        const lines = wrapStyledParagraph(ctx, scaledPara, wrapWidth, blockFallbackFs);
+        const lines = wrapStyledParagraph(ctx, scaledPara, wrapWidth, blockFallbackFs, charCache);
         const firstIndent = Math.max(0, Number(para.firstLineIndent) || 0);
         const leftIndent = Math.max(0, Number(para.leftIndent) || 0);
         const rightIndent = Math.max(0, Number(para.rightIndent) || 0);
@@ -1910,22 +2065,105 @@
         const fs = run.superscript === 1 || run.superscript === 2
           ? Math.max(8, Math.round(baseFs * 0.65))
           : baseFs;
-        const runBaselineY = run.superscript === 1
+        // baselineShift は Y-down キャンバスで正値が上方向へのシフトを表す
+        const baselineShift = Number(run.baselineShift) || 0;
+        const runBaselineY = (run.superscript === 1
           ? baselineY - baseFs * 0.35
           : run.superscript === 2
           ? baselineY + baseFs * 0.2
-          : baselineY;
+          : baselineY) - baselineShift;
         ctx.fillStyle = fillColor;
-        if (run.textShadow) applyCanvasShadow(ctx, run.textShadow);
-        ctx.fillText(run.text, curX, runBaselineY);
-        if (run.textShadow) clearCanvasShadow(ctx);
-        if (
-          run.textStroke?.color && run.textStroke?.width > 0 && typeof ctx.strokeText === "function"
-        ) {
-          ctx.strokeStyle = run.textStroke.color;
-          ctx.lineWidth = run.textStroke.width;
-          ctx.strokeText(run.text, curX, runBaselineY);
+        if (run.textShadow) {
+          applyCanvasShadow(ctx, run.textShadow);
         }
+        const tracking = Number(run.tracking) || 0;
+        const runText = String(run.text);
+        const hasTab = runText.indexOf("\t") >= 0;
+        const hasPalt = Array.from(runText).some((ch) =>
+          isPaltChar(ch)
+        );
+        const lineTabs = Array.isArray(line.tabs) ? line.tabs : null;
+        const lineDefaultTab = Number(line.defaultTabStops) || 0;
+        const runStartPos = curX - lineStartX;
+        const charEntries = (tracking !== 0 || hasTab || hasPalt || textLines)
+          ? collectCharEntries(
+            ctx,
+            run.font,
+            runText,
+            run.width,
+            charCache,
+            run,
+            lineTabs,
+            lineDefaultTab,
+            runStartPos,
+          )
+          : null;
+        if (!charEntries) {
+          ctx.fillText(runText, curX, runBaselineY);
+          if (
+            run.textStroke?.color && run.textStroke?.width > 0 &&
+            typeof ctx.strokeText === "function"
+          ) {
+            ctx.strokeStyle = run.textStroke.color;
+            ctx.lineWidth = run.textStroke.width;
+            ctx.strokeText(runText, curX, runBaselineY);
+          }
+        } else {
+          // tracking / タブ / palt があるランは文字単位で配置する
+          // palt の開き括弧は詰めた半幅分だけ左にずらして単独描画し、閉じ括弧・句読点は
+          // penX にそのまま描く (いずれもアドバンスは半分に詰める)
+          const strokeRun = run.textStroke?.color && run.textStroke?.width > 0 &&
+            typeof ctx.strokeText === "function";
+          if (strokeRun) {
+            ctx.strokeStyle = run.textStroke.color;
+            ctx.lineWidth = run.textStroke.width;
+          }
+          let penX = curX;
+          let segStart = 0;
+          const drawSeg = (from, to) => {
+            if (to <= from) return;
+            const segText = charEntries.slice(from, to).map((e) => e.ch).join("");
+            ctx.fillText(segText, penX, runBaselineY);
+            if (strokeRun) ctx.strokeText(segText, penX, runBaselineY);
+          };
+          // segStart..to を penX に描画し、その分だけ penX を進める
+          const flushSeg = (to) => {
+            drawSeg(segStart, to);
+            for (let k = segStart; k < to; k++) penX += charEntries[k].width;
+            segStart = to;
+          };
+          for (let i = 0; i < charEntries.length; i++) {
+            const ch = charEntries[i].ch;
+            if (ch === "\t") {
+              // タブ自体は描画せず、次のタブストップまでのアドバンスだけ進める
+              flushSeg(i);
+              penX += charEntries[i].width;
+              segStart = i + 1;
+              continue;
+            }
+            if (PALT_OPEN_CHARS.includes(ch)) {
+              // 開き括弧は em の右半分 [0.5em..1em] に実インクがあるため、直前のセグメントを
+              // 先に描画して penX を進めてから、詰めた半幅分だけ左にずらして単独で描く。
+              // こうすると実インクは penX ちょうどから始まり、後続文字と重ならない
+              flushSeg(i);
+              const trimmedLeft = charEntries[i].width;
+              ctx.fillText(ch, penX - trimmedLeft, runBaselineY);
+              if (strokeRun) ctx.strokeText(ch, penX - trimmedLeft, runBaselineY);
+              penX += trimmedLeft;
+              segStart = i + 1;
+              continue;
+            }
+            // 閉じ括弧・句読点は em の左半分 [0..0.5em] に実インクがあるため penX にそのまま描き、
+            // アドバンスだけ半幅に詰める
+            const mustBreak = tracking !== 0 || isPaltChar(ch);
+            if (mustBreak || i === charEntries.length - 1) {
+              drawSeg(segStart, i + 1);
+              for (let k = segStart; k <= i; k++) penX += charEntries[k].width;
+              segStart = i + 1;
+            }
+          }
+        }
+        if (run.textShadow) clearCanvasShadow(ctx);
 
         if (textLines && run.text.length > 0) {
           pdfRuns.push({
@@ -1933,7 +2171,18 @@
             fontSize: fs,
             isMono: isMonoFont(run.fontName),
             width: run.width,
-            chars: collectCharEntries(ctx, run.font, run.text, run.width, charCache),
+            chars: charEntries ||
+              collectCharEntries(
+                ctx,
+                run.font,
+                runText,
+                run.width,
+                charCache,
+                run,
+                lineTabs,
+                lineDefaultTab,
+                runStartPos,
+              ),
           });
         }
 

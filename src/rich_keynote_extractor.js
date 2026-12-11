@@ -579,6 +579,7 @@
     if (Number.isFinite(cp.superscript)) next.superscript = Number(cp.superscript);
     if (Number.isFinite(cp.capitalization)) next.capitalization = Number(cp.capitalization);
     if (Number.isFinite(cp.tracking)) next.tracking = Number(cp.tracking);
+    if (Number.isFinite(cp.baselineShift)) next.baselineShift = Number(cp.baselineShift);
     if (cp.tsdStrokeNull === true) {
       delete next.textStroke;
     } else if (cp.tsdStroke && cp.tsdStroke.pattern?.type !== 2) {
@@ -641,6 +642,21 @@
     if (Number.isFinite(pp.leftIndent)) next.leftIndent = Number(pp.leftIndent);
     if (Number.isFinite(pp.firstLineIndent)) next.firstLineIndent = Number(pp.firstLineIndent);
     if (Number.isFinite(pp.rightIndent)) next.rightIndent = Number(pp.rightIndent);
+    if (Number.isFinite(pp.defaultTabStops)) next.defaultTabStops = Number(pp.defaultTabStops);
+    if (pp.tabsNull === true) {
+      delete next.tabs;
+    } else if (pp.tabs && Array.isArray(pp.tabs.tabs)) {
+      // TSWP.TabsArchive.tabs: [{ position, alignment, leader }] を正規化する
+      // alignment は TabArchive.TabAlignmentType (0=left, 1=center, 2=right, 3=decimal)
+      next.tabs = pp.tabs.tabs
+        .map((t) => ({
+          pos: Number.isFinite(Number(t?.position)) ? Number(t.position) : 0,
+          alignment: Number.isFinite(Number(t?.alignment)) ? Number(t.alignment) : 0,
+          leader: typeof t?.leader === "string" ? t.leader : "",
+        }))
+        .filter((t) => t.pos > 0)
+        .sort((a, b) => a.pos - b.pos);
+    }
 
     return next;
   }
@@ -960,6 +976,16 @@
         leftIndent: Math.max(Number(pStyle.leftIndent || 0), listIndent),
         firstLineIndent: Number(pStyle.firstLineIndent || 0),
         rightIndent: Number(pStyle.rightIndent || 0),
+        tabs: Array.isArray(pStyle.tabs)
+          ? pStyle.tabs
+          : Array.isArray(baseStyle.tabs)
+          ? baseStyle.tabs
+          : null,
+        defaultTabStops: Number.isFinite(pStyle.defaultTabStops)
+          ? Number(pStyle.defaultTabStops)
+          : Number.isFinite(baseStyle.defaultTabStops)
+          ? Number(baseStyle.defaultTabStops)
+          : 0,
         paraFillColor: pStyle.paraFillColor || null,
         listMarker,
         listMarkerColor,
@@ -1030,6 +1056,7 @@
         strikethruColor: merged.strikethruColor || null,
         superscript: Number(merged.superscript || 0),
         tracking: Number.isFinite(merged.tracking) ? Number(merged.tracking) : 0,
+        baselineShift: Number.isFinite(merged.baselineShift) ? Number(merged.baselineShift) : 0,
         textStroke: merged.textStroke || null,
         textShadow: merged.textShadow || null,
       });
