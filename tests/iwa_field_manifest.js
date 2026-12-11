@@ -718,8 +718,8 @@ export const FIELD_COVERAGE_MANIFEST = {
     ignored: [],
   },
   "TSD.SmartStrokeArchive": {
-    supported: ["strokeName", "randomSeed", "patternOffsetDistance"],
-    deferred: ["parameterValues"],
+    supported: ["strokeName", "randomSeed", "patternOffsetDistance", "parameterValues"],
+    deferred: [],
     ignored: [],
   },
   "TSD.ShadowArchive": {

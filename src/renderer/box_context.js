@@ -256,7 +256,7 @@
     return true;
   }
 
-  function hashSmartStrokeSeed(strokeName, randomSeed) {
+  function hashSmartStrokeSeed(strokeName, randomSeed, patternOffsetDistance = null) {
     let hash = 2166136261 >>> 0;
     for (let i = 0; i < strokeName.length; i++) {
       hash ^= strokeName.charCodeAt(i);
@@ -265,7 +265,11 @@
     const seedVal = Number.isFinite(Number(randomSeed))
       ? Math.abs(Math.round(Number(randomSeed)))
       : 0;
-    return (hash ^ Math.imul(seedVal + 1, 2654435761)) >>> 0;
+    const offsetVal = Number.isFinite(Number(patternOffsetDistance))
+      ? Math.abs(Math.round(Number(patternOffsetDistance) * 100))
+      : 0;
+    return (hash ^ Math.imul(seedVal + 1, 2654435761) ^ Math.imul(offsetVal + 1, 1597334677)) >>>
+      0;
   }
 
   function createSmartStrokeRng(seed) {
@@ -278,15 +282,105 @@
     };
   }
 
-  function resolveSmartStrokeProfile(strokeName) {
+  function clampUnit(n, min = 0, max = 1) {
+    return Math.min(max, Math.max(min, n));
+  }
+
+  function resolveSmartStrokeProfile(strokeName, parameterValues = null) {
     const name = String(strokeName || "").toLowerCase();
+    let base;
     if (/chalk|pastel|crayon/.test(name)) {
-      return { passes: 3, jitterRatio: 0.28, gapProb: 0.14, grainDensity: 0.75, passAlpha: 0.44 };
+      base = {
+        passes: 3,
+        jitterRatio: 0.28,
+        gapProb: 0.14,
+        grainDensity: 0.75,
+        passAlpha: 0.44,
+        widthSpread: 1,
+        angleBias: 0,
+      };
+    } else if (/charcoal|pencil|graphite/.test(name)) {
+      base = {
+        passes: 3,
+        jitterRatio: 0.2,
+        gapProb: 0.08,
+        grainDensity: 0.48,
+        passAlpha: 0.52,
+        widthSpread: 0.95,
+        angleBias: 0,
+      };
+    } else if (/watercolor|wash|aquarelle/.test(name)) {
+      base = {
+        passes: 4,
+        jitterRatio: 0.24,
+        gapProb: 0.03,
+        grainDensity: 0.18,
+        passAlpha: 0.30,
+        widthSpread: 1.25,
+        angleBias: 0,
+      };
+    } else if (/calligraphy|nib|fountain|ink/.test(name)) {
+      base = {
+        passes: 2,
+        jitterRatio: 0.06,
+        gapProb: 0.01,
+        grainDensity: 0.08,
+        passAlpha: 0.72,
+        widthSpread: 0.9,
+        angleBias: 0.65,
+      };
+    } else if (/brush|paint|sumi|dry/.test(name)) {
+      base = {
+        passes: 4,
+        jitterRatio: 0.22,
+        gapProb: 0.11,
+        grainDensity: 0.35,
+        passAlpha: 0.42,
+        widthSpread: 1.1,
+        angleBias: 0.2,
+      };
+    } else if (/marker|felt|highlighter/.test(name)) {
+      base = {
+        passes: 2,
+        jitterRatio: 0.08,
+        gapProb: 0.02,
+        grainDensity: 0.12,
+        passAlpha: 0.64,
+        widthSpread: 1.05,
+        angleBias: 0,
+      };
+    } else {
+      base = {
+        passes: 2,
+        jitterRatio: 0.14,
+        gapProb: 0.04,
+        grainDensity: 0.25,
+        passAlpha: 0.58,
+        widthSpread: 1,
+        angleBias: 0,
+      };
     }
-    if (/charcoal|pencil|graphite/.test(name)) {
-      return { passes: 3, jitterRatio: 0.2, gapProb: 0.08, grainDensity: 0.48, passAlpha: 0.52 };
+
+    if (parameterValues && typeof parameterValues === "object") {
+      for (const [rawKey, rawVal] of Object.entries(parameterValues)) {
+        const val = Number(rawVal);
+        if (!Number.isFinite(val) || val < 0) continue;
+        const k = rawKey.toLowerCase();
+        const factor = val > 2 ? Math.min(2.5, val / 100) : Math.max(0.1, val);
+        if (/rough|jitter|noise|wobble/.test(k)) {
+          base.jitterRatio = clampUnit(base.jitterRatio * factor, 0.02, 0.65);
+        } else if (/grain|density|texture|speckle/.test(k)) {
+          base.grainDensity = clampUnit(base.grainDensity * factor, 0, 1);
+        } else if (/gap|break|skip|dry/.test(k)) {
+          base.gapProb = clampUnit(base.gapProb * factor, 0, 0.5);
+        } else if (/alpha|opacity|pressure|flow/.test(k)) {
+          base.passAlpha = clampUnit(base.passAlpha * factor, 0.15, 0.95);
+        } else if (/width|scale|spread/.test(k)) {
+          base.widthSpread = clampUnit(base.widthSpread * factor, 0.5, 2.5);
+        }
+      }
     }
-    return { passes: 2, jitterRatio: 0.14, gapProb: 0.04, grainDensity: 0.25, passAlpha: 0.58 };
+    return base;
   }
 
   function subdivideSmartPolyline(pts, step, maxPoints = 400) {
@@ -326,9 +420,16 @@
     const norm = normalizeStrokeStyle(style, undefined, overrideColor);
     const w = Math.max(1, Number(norm.strokeWidth) || 1);
     const color = norm.strokeColor;
-    const profile = resolveSmartStrokeProfile(style.smartStroke.strokeName);
+    const profile = resolveSmartStrokeProfile(
+      norm.smartStroke.strokeName,
+      norm.smartStroke.parameterValues,
+    );
     const rng = createSmartStrokeRng(
-      hashSmartStrokeSeed(style.smartStroke.strokeName, style.smartStroke.randomSeed),
+      hashSmartStrokeSeed(
+        norm.smartStroke.strokeName,
+        norm.smartStroke.randomSeed,
+        norm.smartStroke.patternOffsetDistance,
+      ),
     );
     const step = Math.max(2.5, Math.min(6, w * 0.55));
     const sampledLines = polylines
@@ -344,7 +445,8 @@
     ctx.lineJoin = "round";
 
     for (let pass = 0; pass < profile.passes; pass++) {
-      const passWidth = Math.max(1, w * (pass === 0 ? 0.56 : 0.32));
+      const passScale = (pass === 0 ? 0.56 : 0.32) * (profile.widthSpread || 1);
+      const passWidth = Math.max(1, w * passScale);
       ctx.lineWidth = passWidth;
       ctx.globalAlpha = baseAlpha * (pass === 0 ? profile.passAlpha : profile.passAlpha * 0.72);
       const maxJitter = w * profile.jitterRatio;
@@ -360,7 +462,10 @@
           const tLen = Math.hypot(tx, ty) || 1;
           const nx = -ty / tLen;
           const ny = tx / tLen;
-          const jitter = (rng() * 2 - 1) * maxJitter;
+          const biasScale = profile.angleBias
+            ? 1 + profile.angleBias * Math.abs((tx * 0.707 + ty * 0.707) / tLen)
+            : 1;
+          const jitter = (rng() * 2 - 1) * maxJitter * biasScale;
           const px = pl[i].x + nx * jitter;
           const py = pl[i].y + ny * jitter;
 
@@ -450,9 +555,16 @@
     const norm = normalizeStrokeStyle(style, undefined, overrideColor);
     const w = Math.max(1.5, Number(norm.strokeWidth) || 2);
     const color = norm.strokeColor;
-    const profile = resolveSmartStrokeProfile(style.smartStroke.strokeName);
+    const profile = resolveSmartStrokeProfile(
+      norm.smartStroke.strokeName,
+      norm.smartStroke.parameterValues,
+    );
     const rng = createSmartStrokeRng(
-      hashSmartStrokeSeed(style.smartStroke.strokeName, style.smartStroke.randomSeed) ^ 0x9e3779b9,
+      hashSmartStrokeSeed(
+        norm.smartStroke.strokeName,
+        norm.smartStroke.randomSeed,
+        norm.smartStroke.patternOffsetDistance,
+      ) ^ 0x9e3779b9,
     );
     const baseAlpha = Number.isFinite(Number(ctx.globalAlpha)) ? Number(ctx.globalAlpha) : 1;
 
