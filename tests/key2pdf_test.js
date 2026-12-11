@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { buildIwaBytes, buildKeyContainer, loadRealIworkRuntime } from "./iwa_test_harness.js";
-import "../src/zip_reader.js";
-import "../src/pdf_builder.js";
-import "../src/rich_keynote_extractor.js";
-import "../src/canvas_renderer.js";
-import "../src/index.js";
-import { concatBytes, encodeVarint } from "./iwa_test_harness.js";
+import {
+  buildIwaBytes,
+  buildKeyContainer,
+  concatBytes,
+  createSpyCanvasClass as _createSpyCanvasClass,
+  encodeVarint,
+  loadRealIworkRuntime,
+} from "./iwa_test_harness.js";
+import "./load_key2pdf.js";
 
 const { Key2Pdf, RichKeynoteExtractor, CanvasRenderer } = globalThis.Key2Pdf;
 
@@ -78,161 +80,7 @@ async function makeValidPngBytes() {
   return out;
 }
 
-function createSpyCanvasClass() {
-  const ops = [];
-  class SpyCanvas {
-    constructor(width, height) {
-      this.width = width;
-      this.height = height;
-    }
-
-    getContext() {
-      const ctx = {
-        fillStyle: "#000000",
-        strokeStyle: "#000000",
-        lineWidth: 1,
-        font: "16px sans-serif",
-        textAlign: "left",
-        textBaseline: "top",
-        globalAlpha: 1,
-        save() {},
-        restore() {},
-        scale(sx, sy) {
-          ops.push({ type: "scale", sx, sy });
-        },
-        translate(x, y) {
-          ops.push({ type: "translate", x, y });
-        },
-        rotate(rad) {
-          ops.push({ type: "rotate", rad });
-        },
-        setLineDash(dash) {
-          ops.push({ type: "setLineDash", dash: [...(dash || [])] });
-        },
-        beginPath() {},
-        closePath() {},
-        moveTo(x, y) {
-          ops.push({ type: "moveTo", x, y });
-        },
-        lineTo(x, y) {
-          ops.push({ type: "lineTo", x, y });
-        },
-        quadraticCurveTo(cpx, cpy, x, y) {
-          ops.push({ type: "quadraticCurveTo", cpx, cpy, x, y });
-        },
-        bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y) {
-          ops.push({ type: "bezierCurveTo", cp1x, cp1y, cp2x, cp2y, x, y });
-        },
-        createLinearGradient(x0, y0, x1, y1) {
-          const stops = [];
-          const grad = {
-            _type: "linear",
-            x0,
-            y0,
-            x1,
-            y1,
-            stops,
-            addColorStop(offset, color) {
-              stops.push({ offset, color });
-            },
-          };
-          ops.push({ type: "createLinearGradient", x0, y0, x1, y1 });
-          return grad;
-        },
-        createRadialGradient(x0, y0, r0, x1, y1, r1) {
-          const stops = [];
-          const grad = {
-            _type: "radial",
-            x0,
-            y0,
-            r0,
-            x1,
-            y1,
-            r1,
-            stops,
-            addColorStop(offset, color) {
-              stops.push({ offset, color });
-            },
-          };
-          ops.push({ type: "createRadialGradient", x0, y0, r0, x1, y1, r1 });
-          return grad;
-        },
-        rect(x, y, w, h) {
-          ops.push({ type: "rect", x, y, w, h });
-        },
-        clip() {
-          ops.push({ type: "clip" });
-        },
-        fill() {
-          ops.push({ type: "fill", fillStyle: ctx.fillStyle, globalAlpha: ctx.globalAlpha });
-        },
-        stroke() {
-          ops.push({
-            type: "stroke",
-            strokeStyle: ctx.strokeStyle,
-            lineWidth: ctx.lineWidth,
-            globalAlpha: ctx.globalAlpha,
-          });
-        },
-        fillRect(x, y, w, h) {
-          ops.push({
-            type: "fillRect",
-            x,
-            y,
-            w,
-            h,
-            fillStyle: ctx.fillStyle,
-            globalAlpha: ctx.globalAlpha,
-          });
-        },
-        strokeRect(x, y, w, h) {
-          ops.push({
-            type: "strokeRect",
-            x,
-            y,
-            w,
-            h,
-            strokeStyle: ctx.strokeStyle,
-            globalAlpha: ctx.globalAlpha,
-          });
-        },
-        drawImage(_img, x, y, w, h) {
-          ops.push({ type: "drawImage", x, y, w, h, globalAlpha: ctx.globalAlpha });
-        },
-        fillText(text, x, y) {
-          ops.push({
-            type: "fillText",
-            text,
-            x,
-            y,
-            textBaseline: ctx.textBaseline,
-            fillStyle: ctx.fillStyle,
-            font: ctx.font,
-            globalAlpha: ctx.globalAlpha,
-          });
-        },
-        measureText(text) {
-          const fsMatch = String(ctx.font || "").match(/(\d+(?:\.\d+)?)px/);
-          const fs = fsMatch ? Number(fsMatch[1]) : 16;
-          // ブラウザ同様 textBaseline==="top" のときは fontBoundingBoxAscent が小さい値を返す挙動を再現
-          const isTop = ctx.textBaseline === "top";
-          return {
-            width: String(text).length * 10,
-            fontBoundingBoxAscent: isTop ? 2 : fs * 0.85,
-            fontBoundingBoxDescent: isTop ? fs : fs * 0.15,
-          };
-        },
-      };
-      return ctx;
-    }
-
-    convertToBlob() {
-      const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
-      return Promise.resolve(new Blob([fakeJpeg], { type: "image/jpeg" }));
-    }
-  }
-  return { SpyCanvas, ops };
-}
+const createSpyCanvasClass = () => _createSpyCanvasClass({ fixedCharWidth: 10 });
 
 Deno.test("RichKeynoteExtractor: GroupArchive・ConnectionLine・文字ラン・透過枠・スライド番号を抽出する", async () => {
   const originalParser = globalThis.ManabaExtIworkParser;
@@ -5552,6 +5400,921 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: GroupArchive(3008) の style o
     assert.ok(Math.abs(drawOp.globalAlpha - 0.25) < 1e-9);
   } finally {
     globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 表セルのTSDEmptyPattern無枠抑止・透明塗り・カスタムpadding・textWrap:false・セルクリップ・回転表Tmを検証する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1280,
+        height: 720,
+        items: [{
+          id: "tbl-fidelity",
+          kind: "table",
+          zIndex: 0,
+          x: 100,
+          y: 120,
+          angle: 45,
+          width: 240,
+          height: 120,
+          rows: [["無枠透明", "既定枠セル"], ["あいうえおかきくけこさしすせそ", "セル4"]],
+          columnWidths: [120, 120],
+          rowHeights: [60, 60],
+          headerRows: 0,
+          headerColumns: 0,
+          alternatingRows: false,
+          merges: [],
+          fontSize: 16,
+          cellStyles: [
+            [
+              // 明示無枠 (borders: {}) かつ明示透過 (transparentFill: true)
+              {
+                borders: {},
+                transparentFill: true,
+                padding: { left: 20, right: 20, top: 4, bottom: 4 },
+              },
+              // borders: null (未設定) → 既定 strokeRect にフォールバック
+              { borders: null, fillColor: "rgba(240, 248, 255, 1)" },
+            ],
+            [
+              // textWrap: false → 長文でも 1 行で描画され、セル (100, 180, 120, 60) でクリップされる
+              { borders: {}, textWrap: false },
+              { borders: {} },
+            ],
+          ],
+        }],
+      }],
+    };
+    const pdfRes = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(pdfRes.ok, true);
+    const pdfLatin1 = new TextDecoder("latin1").decode(pdfRes.pdfBytes);
+
+    // 回転角 45 度の Canvas 回転および PDF 回転 Tm
+    assert.ok(
+      ops.some((o) => o.type === "rotate" && Math.abs(o.rad - (-45 * Math.PI) / 180) < 1e-9),
+    );
+    assert.equal(/0\.71 0\.71 -0\.71 0\.71 [\d.-]+ [\d.-]+ Tm/.test(pdfLatin1), true);
+
+    // セル (0,0) は transparentFill: true のため白背景 fillRect が出ず、セル (0,1)/(1,0)/(1,1) の3回のみ
+    const cellFills = ops.filter((o) => o.type === "fillRect" && o.w === 120 && o.h === 60);
+    assert.equal(cellFills.length, 3);
+    assert.ok(!cellFills.some((o) => o.x === 100 && o.y === 120));
+
+    // セル (0,0), (1,0), (1,1) は borders: {} のため strokeRect が出ず、borders: null の (0,1) のみ strokeRect 1回
+    const cellStrokeRects = ops.filter((o) => o.type === "strokeRect");
+    assert.equal(cellStrokeRects.length, 1);
+    assert.equal(cellStrokeRects[0].x, 220);
+    assert.equal(cellStrokeRects[0].y, 120);
+    assert.equal(ops.filter((o) => o.type === "stroke").length, 0);
+
+    // textWrap: false の長文は 1 行の fillText として出力される (SpyCanvas では 1 文字 10px で幅150px > 104px だが折り返されない)
+    const longOp = ops.find((o) =>
+      o.type === "fillText" && o.text === "あいうえおかきくけこさしすせそ"
+    );
+    assert.ok(longOp);
+
+    // 各セルテキスト描画前にセル矩形 (w=120, h=60) への rect + clip が発行される
+    const clipRectOps = ops.filter((o) => o.type === "rect" && o.w === 120 && o.h === 60);
+    assert.equal(clipRectOps.length, 4);
+    assert.ok(ops.filter((o) => o.type === "clip").length >= 4);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 多段組(ColumnStyle)とshrinkToFit併用時は段割り当て後にオーバーフロー判定する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    // 2段組 (各段幅 = (300 - 20)/2 = 140) かつ高さ 60 (padding 0 -> contentH=60)
+    // 2行のテキスト (各行 height ~ 24px -> 1段あたり1行ずつ収まるので 2段組では縮小不要、1段扱いなら 48px だが 3行だと 1段目72px>60px)
+    // ここでは 3行分 (各行 24px: 1段だけなら合計 72px > contentH=60 で縮小されるが、2段組に流せば 段1=48px / 段2=24px <= 60 で収まる) を検証!
+    const mkLines = (n) =>
+      Array.from({ length: n }, (_, i) => ({
+        align: "left",
+        lineHeight: 1.0,
+        spaceBefore: 0,
+        spaceAfter: 0,
+        fontSize: 20,
+        runs: [{ text: `L${i + 1}`, fontSize: 20, color: "#000000" }],
+      }));
+
+    const doc = {
+      scenes: [{
+        width: 1280,
+        height: 720,
+        items: [
+          {
+            id: "col-fit-ok",
+            kind: "text",
+            zIndex: 0,
+            x: 50,
+            y: 50,
+            resolvedX: 50,
+            resolvedY: 50,
+            width: 300,
+            height: 60,
+            geomWidth: 300,
+            geomHeight: 60,
+            hasExplicitBox: true,
+            padding: { top: 0, right: 0, bottom: 0, left: 0 },
+            shrinkToFit: true,
+            columns: { mode: "equal", count: 2, gap: 20 },
+            paragraphs: mkLines(3),
+          },
+          {
+            id: "col-fit-shrink",
+            kind: "text",
+            zIndex: 1,
+            x: 50,
+            y: 200,
+            resolvedX: 50,
+            resolvedY: 200,
+            width: 300,
+            height: 45,
+            geomWidth: 300,
+            geomHeight: 45,
+            hasExplicitBox: true,
+            padding: { top: 0, right: 0, bottom: 0, left: 0 },
+            shrinkToFit: true,
+            columns: { mode: "equal", count: 2, gap: 20 },
+            // 6行 = 2段でも 3行/段 > 45px となるため縮小が発動すべき
+            paragraphs: mkLines(6).map((p, i) => ({
+              ...p,
+              runs: [{ text: `S${i + 1}`, fontSize: 20, color: "#000000" }],
+            })),
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const l1 = ops.find((o) => o.type === "fillText" && o.text === "L1");
+    const l3 = ops.find((o) => o.type === "fillText" && o.text === "L3");
+    assert.ok(l1 && l3);
+    // 2段組で収まるため fontSize=20px のまま縮小されないこと
+    assert.ok(l1.font.includes("20px"), `expected unshrunk 20px, got ${l1.font}`);
+    // L3 は 2段目 (x >= 50 + 140 + 20 = 210) に配置されること
+    assert.ok(l3.x >= 200, `expected L3 in 2nd column, got x=${l3.x}`);
+
+    // 全段で溢れる S1..S6 は 20px 未満へ縮小されること
+    const s1 = ops.find((o) => o.type === "fillText" && o.text === "S1");
+    assert.ok(s1);
+    const fsMatch = s1.font.match(/(\d+(?:\.\d+)?)px/);
+    assert.ok(fsMatch && Number(fsMatch[1]) < 20, `expected shrunk <20px, got ${s1.font}`);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: stackedBar(valueAxisMin>0)・legendFrame実座標・カテゴリ軸ラベル・5010背景枠線タイトル色・pieStartAngle・グラフ回転を描画する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1280,
+        height: 720,
+        items: [
+          {
+            id: "stacked",
+            kind: "chart",
+            zIndex: 0,
+            x: 100,
+            y: 100,
+            angle: 30,
+            width: 400,
+            height: 200,
+            chart: {
+              type: "stackedBar",
+              categories: ["CatA"],
+              series: [
+                { name: "S1", values: [30], color: "rgba(255, 0, 0, 1)" },
+                { name: "S2", values: [30], color: "rgba(0, 0, 255, 1)" },
+              ],
+              valueAxisMin: 20,
+              valueAxisMax: 100,
+              showValueAxis: true,
+              showValueMajorGridlines: true,
+              showCategoryAxis: true,
+              showCategoryAxisLabels: true,
+              title: "積上チャート",
+              showTitle: true,
+              titleColor: "rgba(120, 20, 30, 1)",
+              backgroundFill: { fillColor: "rgba(250, 250, 240, 1)" },
+              borderStroke: { color: "rgba(10, 20, 30, 1)", width: 2 },
+              showLegend: true,
+              legendFrame: { x: 15, y: 18, width: 110, height: 48 },
+              legendFill: { fillColor: "rgba(240, 240, 255, 1)" },
+              legendStroke: { color: "rgba(50, 50, 100, 1)", width: 1 },
+            },
+          },
+          {
+            id: "pie-start",
+            kind: "chart",
+            zIndex: 1,
+            x: 600,
+            y: 100,
+            width: 200,
+            height: 200,
+            chart: {
+              type: "pie",
+              categories: ["X", "Y"],
+              series: [{ name: "Share", values: [50, 50] }],
+              pieStartAngle: 90,
+              showLegend: false,
+            },
+          },
+        ],
+      }],
+    };
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    // stackedBar + valueAxisMin=20, valueAxisMax=100, height=200 (y:100..300):
+    // S1(30): y=275..300 (h=25), S2(30->cum=60): y=200..275 (h=75)
+    const s1Rect = ops.find((o) =>
+      o.type === "fillRect" && o.fillStyle === "rgba(255, 0, 0, 1)" && o.w > 10
+    );
+    const s2Rect = ops.find((o) =>
+      o.type === "fillRect" && o.fillStyle === "rgba(0, 0, 255, 1)" && o.w > 10
+    );
+    assert.ok(s1Rect && s2Rect);
+    assert.ok(Math.abs(s1Rect.y - 275) < 1e-6 && Math.abs(s1Rect.h - 25) < 1e-6);
+    assert.ok(Math.abs(s2Rect.y - 200) < 1e-6 && Math.abs(s2Rect.h - 75) < 1e-6);
+
+    // legendFrame 実座標: obj.x + 15 = 115, obj.y + 18 = 118, w = 110
+    assert.ok(
+      ops.some((o) => o.type === "fillRect" && o.x === 115 && o.y === 118 && o.w === 110),
+    );
+    // カテゴリ軸ラベル "CatA"
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "CatA"));
+    // 5010 背景・枠線・タイトル色
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.fillStyle === "rgba(250, 250, 240, 1)" && o.w === 400 &&
+        o.h === 200
+      ),
+    );
+    assert.ok(
+      ops.some((o) =>
+        o.type === "strokeRect" && o.strokeStyle === "rgba(10, 20, 30, 1)" && o.lineWidth === 2
+      ),
+    );
+    const tOp = ops.find((o) => o.type === "fillText" && o.text === "積上チャート");
+    assert.equal(tOp.fillStyle, "rgba(120, 20, 30, 1)");
+    // 回転チャート (30度)
+    assert.ok(
+      ops.some((o) => o.type === "rotate" && Math.abs(o.rad - (-30 * Math.PI) / 180) < 1e-9),
+    );
+    // pieStartAngle=90 → startAngle = -π
+    const pieArc = ops.find((o) => o.type === "arc");
+    assert.ok(pieArc);
+    assert.ok(Math.abs(pieArc.s - -Math.PI) < 1e-9);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 接続線のoutsetFrom/outsetToクリップ余白とshadow・strokeCap・strokeJoinを反映する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1280,
+        height: 720,
+        items: [{
+          id: "conn-outset",
+          kind: "connection",
+          zIndex: 0,
+          x: 100,
+          y: 100,
+          width: 300,
+          height: 0,
+          fromBounds: { x: 60, y: 70, width: 80, height: 60 }, // right edge = 140
+          toBounds: { x: 360, y: 70, width: 80, height: 60 }, // left edge = 360
+          pathInfo: {
+            isConnection: true,
+            outsetFrom: 20,
+            outsetTo: 20,
+            elements: [
+              { type: 1, points: [{ x: 0, y: 0 }] },
+              { type: 2, points: [{ x: 300, y: 0 }] },
+            ],
+            naturalWidth: 300,
+            naturalHeight: 0,
+          },
+          shapeStyle: {
+            strokeColor: "rgba(0, 100, 200, 1)",
+            strokeWidth: 4,
+            strokeCap: "round",
+            strokeJoin: "bevel",
+            shadow: { color: "rgba(0, 0, 0, 0.5)", angle: 315, offset: 4, radius: 6 },
+          },
+        }],
+      }],
+    };
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const firstMove = ops.find((o) => o.type === "moveTo");
+    const lastLine = [...ops].reverse().find((o) => o.type === "lineTo");
+    assert.ok(firstMove && lastLine);
+    // fromBounds right=140 + outsetFrom=20 => 始点は >= 160
+    assert.ok(firstMove.x >= 160, `expected clipped start >= 160, got ${firstMove.x}`);
+    // toBounds left=360 - outsetTo=20 => 終点は <= 340
+    assert.ok(lastLine.x <= 340, `expected clipped end <= 340, got ${lastLine.x}`);
+
+    const strokeOp = ops.find((o) => o.type === "stroke");
+    assert.ok(strokeOp);
+    assert.equal(strokeOp.lineCap, "round");
+    assert.equal(strokeOp.lineJoin, "bevel");
+    assert.equal(strokeOp.shadowBlur, 6);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("RichKeynoteExtractor: CharacterStyleの*Nullと親CellStyle罫線のTSDEmptyPatternクリアを3値解決する", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: { size: { width: 1280, height: 720 }, slideTree: { slides: [{ identifier: "n1" }] } },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{
+        info: { type: 5 },
+        data: { drawablesZOrder: [{ identifier: "txt1" }, { identifier: "tbl1" }] },
+      }],
+    }],
+    ["txt1", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: { geometry: { position: { x: 20, y: 20 }, size: { width: 300, height: 60 } } },
+          },
+          ownedStorage: { identifier: "st1" },
+          isTextBox: true,
+        },
+      }],
+    }],
+    ["st1", {
+      messages: [{
+        info: { type: 2001 },
+        data: {
+          text: ["あいう"],
+          tableParaStyle: { entries: [{ characterIndex: 0, object: { identifier: "p1" } }] },
+          tableCharStyle: { entries: [{ characterIndex: 1, object: { identifier: "c1" } }] },
+        },
+      }],
+    }],
+    ["p1", {
+      messages: [{
+        info: { type: 2022 },
+        data: {
+          charProperties: {
+            fontName: "Georgia",
+            fontColor: { r: 0, g: 0.5, b: 1, a: 1 },
+            backgroundColor: { r: 1, g: 1, b: 0, a: 1 },
+            underline: 1,
+            underlineWidth: 3,
+          },
+        },
+      }],
+    }],
+    ["c1", {
+      messages: [{
+        info: { type: 2021 },
+        data: {
+          charProperties: {
+            fontNameNull: true,
+            fontColorNull: true,
+            backgroundColorNull: true,
+          },
+        },
+      }],
+    }],
+    ["tbl1", {
+      messages: [{
+        info: { type: 6000 },
+        data: {
+          super: { geometry: { position: { x: 20, y: 120 }, size: { width: 200, height: 60 } } },
+          tableModel: { identifier: "tm1" },
+        },
+      }],
+    }],
+    ["tm1", {
+      messages: [{
+        info: { type: 6001 },
+        data: {
+          numberOfRows: 1,
+          numberOfColumns: 1,
+          bodyCellStyle: { identifier: "csParent" },
+          baseDataStore: {
+            rowHeaders: { buckets: [{ identifier: "rb1" }] },
+          },
+        },
+      }],
+    }],
+    ["rb1", {
+      messages: [{
+        info: { type: 6006 },
+        data: { headers: [{ index: 0, size: 60, cellStyle: { identifier: "csRow" } }] },
+      }],
+    }],
+    ["csParent", {
+      messages: [{
+        info: { type: 6004 },
+        data: {
+          cellProperties: {
+            topStroke: { color: { r: 1, g: 0, b: 0, a: 1 }, width: 2, pattern: { type: 1 } },
+            bottomStroke: { color: { r: 0, g: 0, b: 1, a: 1 }, width: 2, pattern: { type: 1 } },
+          },
+        },
+      }],
+    }],
+    ["csRow", {
+      messages: [{
+        info: { type: 6004 },
+        data: {
+          cellProperties: {
+            topStroke: { pattern: { type: 2 } }, // TSDEmptyPattern で親 topStroke をクリア
+          },
+        },
+      }],
+    }],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => undefined,
+          readZipBytes: () => Promise.resolve(new Uint8Array()),
+          detectMime: () => "image/png",
+          parseChart: () => undefined,
+          parseTableRows: () => [["A"]],
+        },
+      });
+    },
+  };
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
+    const txt = doc.scenes[0].items.find((i) => i.kind === "text");
+    assert.equal(txt.paragraphs[0].runs[0].fontName, "Georgia");
+    assert.equal(txt.paragraphs[0].runs[0].color, "rgba(0, 128, 255, 1)");
+    assert.equal(txt.paragraphs[0].runs[0].underlineWidth, 3);
+    assert.equal(txt.paragraphs[0].runs[1].fontName, undefined);
+    assert.equal(txt.paragraphs[0].runs[1].color, "#000000");
+    assert.equal(txt.paragraphs[0].runs[1].backgroundColor, null);
+
+    const tbl = doc.scenes[0].items.find((i) => i.kind === "table");
+    assert.deepEqual(Object.keys(tbl.cellStyles[0][0].borders), ["bottom"]);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+  }
+});
+
+Deno.test("CanvasRenderer: Wave2 表タイトル(tableName)・ImageFillティント・破線dashOffset・コンタクト/カーブ影・instantAlphaPathを描画する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const originalCreateImageBitmap = globalThis.createImageBitmap;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+  globalThis.createImageBitmap = () => Promise.resolve({ width: 100, height: 80, close() {} });
+
+  try {
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 1]);
+    const doc = {
+      scenes: [{
+        index: 0,
+        width: 1920,
+        height: 1080,
+        background: { fillColor: "#ffffff" },
+        items: [
+          {
+            id: "tblTitle",
+            kind: "table",
+            zIndex: 1,
+            x: 100,
+            y: 80,
+            width: 300,
+            height: 150,
+            tableName: "売上サマリ",
+            tableNameEnabled: true,
+            tableNameHeight: 30,
+            tableNameBorderEnabled: true,
+            tableNameShapeStyle: {
+              fillColor: "rgba(30, 64, 175, 1)",
+              strokeColor: "#1e3a8a",
+              strokeWidth: 2,
+            },
+            tableNameTextStyle: { color: "#ffffff", fontSize: 18, align: "center", bold: true },
+            rows: [["A", "B"], ["1", "2"]],
+            columnWidths: [150, 150],
+            rowHeights: [60, 60],
+            merges: [],
+          },
+          {
+            id: "shpWave2",
+            kind: "shape",
+            zIndex: 2,
+            x: 500,
+            y: 100,
+            width: 200,
+            height: 120,
+            pathInfo: {
+              elements: [
+                { type: 1, points: [{ x: 0, y: 0 }] },
+                { type: 2, points: [{ x: 200, y: 0 }] },
+                { type: 2, points: [{ x: 200, y: 120 }] },
+                { type: 2, points: [{ x: 0, y: 120 }] },
+                { type: 5, points: [] },
+              ],
+              naturalWidth: 200,
+              naturalHeight: 120,
+            },
+            shapeStyle: {
+              fillColor: "#e2e8f0",
+              fillImage: {
+                bytes: pngBytes,
+                mimeType: "image/png",
+                technique: 3,
+                tint: "rgba(255, 0, 0, 0.3)",
+              },
+              strokeColor: "#0f172a",
+              strokeWidth: 3,
+              dashPattern: [12, 6],
+              dashOffset: 4.5,
+              shadow: {
+                type: "contact",
+                color: "rgba(0, 0, 0, 0.4)",
+                radius: 8,
+                contactHeight: 0.5,
+                contactOffset: 10,
+              },
+            },
+          },
+          {
+            id: "imgAlpha",
+            kind: "image",
+            zIndex: 3,
+            x: 800,
+            y: 100,
+            width: 160,
+            height: 100,
+            bytes: pngBytes,
+            mimeType: "image/png",
+            mediaStyle: {
+              shadow: {
+                type: "curved",
+                color: "rgba(15, 23, 42, 0.45)",
+                radius: 6,
+                curve: 0.5,
+                offset: 8,
+              },
+            },
+            instantAlphaPath: {
+              elements: [
+                { type: 1, points: [{ x: 20, y: 10 }] },
+                { type: 2, points: [{ x: 140, y: 10 }] },
+                { type: 2, points: [{ x: 140, y: 90 }] },
+                { type: 2, points: [{ x: 20, y: 90 }] },
+                { type: 5, points: [] },
+              ],
+              naturalWidth: 160,
+              naturalHeight: 100,
+            },
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc, { maxRenderWidth: 1920 });
+    assert.equal(res.ok, true);
+    // Table title banner + PDF text layer
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 100 && o.y === 80 && o.w === 300 && o.h === 30 &&
+        o.fillStyle === "rgba(30, 64, 175, 1)"
+      ),
+    );
+    assert.ok(
+      ops.some((o) =>
+        o.type === "strokeRect" && o.x === 100 && o.y === 80 && o.w === 300 && o.h === 30
+      ),
+    );
+    const titleFillText = ops.find((o) => o.type === "fillText" && o.text === "売上サマリ");
+    assert.ok(titleFillText);
+    assert.equal(titleFillText.fillStyle, "#ffffff");
+    // Contact shadow ellipse + Curved shadow quad
+    const ellOp = ops.find((o) => o.type === "ellipse");
+    assert.ok(ellOp);
+    assert.equal(ellOp.x, 600);
+    assert.equal(ellOp.y, 230); // 100 + 120 + 10
+    assert.ok(ops.some((o) => o.type === "quadraticCurveTo"));
+    // ImageFill tint overlay
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 500 && o.y === 100 &&
+        o.fillStyle === "rgba(255, 0, 0, 0.3)"
+      ),
+    );
+    // Stroke dashOffset applied during stroke
+    const dashStroke = ops.find((o) => o.type === "stroke" && o.lineDashOffset === 4.5);
+    assert.ok(dashStroke);
+    // instantAlphaPath clip path on image
+    assert.ok(ops.some((o) => o.type === "moveTo" && o.x === 820 && o.y === 110));
+    assert.ok(ops.some((o) => o.type === "clip"));
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+    globalThis.createImageBitmap = originalCreateImageBitmap;
+  }
+});
+
+Deno.test("CanvasRenderer: Wave2 テキストグラデーション・単語装飾・段落罫線・右/小数点タブ+リーダ・リスト幾何・ルビを描画する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        index: 0,
+        width: 1200,
+        height: 800,
+        background: { fillColor: "#ffffff" },
+        items: [
+          {
+            id: "txtWave2",
+            kind: "text",
+            zIndex: 1,
+            x: 80,
+            y: 60,
+            width: 600,
+            height: 400,
+            geomWidth: 600,
+            geomHeight: 400,
+            hasExplicitBox: true,
+            padding: { top: 10, right: 10, bottom: 10, left: 10 },
+            paragraphs: [
+              {
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                listMarker: "• ",
+                listMarkerGeometry: { scale: 0.75, baselineOffset: 4, scaleWithText: true },
+                listMarkerShadow: { color: "rgba(0, 0, 0, 0.5)", angle: 315, offset: 2, radius: 3 },
+                paraBorders: 4,
+                paraBorderStroke: { color: "#dc2626", width: 2 },
+                ruleOffset: { x: 6, y: 2 },
+                tabs: [
+                  { pos: 260, alignment: 2, leader: "." },
+                  { pos: 420, alignment: 3, leader: "" },
+                ],
+                decimalTab: ".",
+                runs: [
+                  {
+                    text: "A B",
+                    fontSize: 20,
+                    color: "#111827",
+                    textFillGradient: {
+                      type: "linear",
+                      angle: 0,
+                      stops: [
+                        { color: "rgba(255, 0, 0, 1)", fraction: 0 },
+                        { color: "rgba(0, 0, 255, 1)", fraction: 1 },
+                      ],
+                    },
+                    underline: true,
+                    wordUnderline: true,
+                    strikethru: true,
+                    wordStrikethru: true,
+                    rubyText: "エービー",
+                  },
+                  { text: "\tRIGHT\t12.34", fontSize: 20, color: "#111827" },
+                ],
+              },
+            ],
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc, { maxRenderWidth: 1200 });
+    assert.equal(res.ok, true);
+    // Gradient text fill
+    assert.ok(ops.some((o) => o.type === "createLinearGradient"));
+    assert.ok(
+      ops.some((o) => o.type === "fillText" && o.text === "A B" && o.fillStyle?._type === "linear"),
+    );
+    // Ruby text centered above "A B"
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "エービー"));
+    // List marker scaled (20 * 0.75 = 15px) and shadowed
+    const bulletOp = ops.find((o) => o.type === "fillText" && o.text === "• ");
+    assert.ok(bulletOp);
+    assert.ok(bulletOp.font.includes("15px"));
+    assert.equal(bulletOp.shadowColor, "rgba(0, 0, 0, 0.5)");
+    // Right & decimal tab positioning + "." leader glyphs
+    const rightOp = ops.find((o) => o.type === "fillText" && o.text.includes("RIGHT"));
+    assert.ok(rightOp);
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "."));
+    const numOp = ops.find((o) => o.type === "fillText" && o.text.includes("12.34"));
+    assert.ok(numOp);
+    // "12" width = 20px, decimal tab at 420 -> contentLeft(90) + 420 - 20 = 490
+    assert.equal(Math.round(numOp.x), 490);
+    // Word underline / strikethru split into 2 word segments ("A" width 10, space 10 skipped, "B" width 10)
+    const decoStrokes = ops.filter((o) =>
+      o.type === "stroke" && o.lineWidth > 0 && o.strokeStyle === "#111827"
+    );
+    assert.equal(decoStrokes.length, 4); // 2 word segments x (underline + strikethru)
+    // Paragraph border (mode 4 -> top, bottom, left, right)
+    assert.ok(
+      ops.some((o) => o.type === "stroke" && o.strokeStyle === "#dc2626" && o.lineWidth === 2),
+    );
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: paraBorders未指定strokeでの既定罫線・2行折返し範囲・strokeNull抑止・tableNameBorderEnabled:false・中央タブ・scaleWithText:falseを検証する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        index: 0,
+        width: 1200,
+        height: 900,
+        background: { fillColor: "#ffffff" },
+        items: [
+          {
+            id: "txtAudit",
+            kind: "text",
+            zIndex: 1,
+            x: 50,
+            y: 40,
+            width: 140,
+            height: 320,
+            geomWidth: 140,
+            geomHeight: 320,
+            hasExplicitBox: true,
+            padding: { top: 0, right: 0, bottom: 0, left: 0 },
+            paragraphs: [
+              {
+                // 2行折り返し + paraBorders: 2 (下線) + ruleWidth: 3 + paraBorderStroke 未設定 (undefined)
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                paraBorders: 2,
+                ruleWidth: 3,
+                runs: [{ text: "123456789012345 12345", fontSize: 20, color: "#0f172a" }],
+              },
+              {
+                // 2行折り返し + paraBorders: 4 (全周) で2行分高さを張る
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                paraBorders: 4,
+                paraBorderStroke: { color: "#2563eb", width: 2 },
+                runs: [{ text: "ABCDEFGHIJKLMNO PQRST", fontSize: 20, color: "#0f172a" }],
+              },
+              {
+                // strokeNull 相当の paraBorderStroke: null で抑止
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                paraBorders: 2,
+                paraBorderStroke: null,
+                ruleWidth: 5,
+                runs: [{ text: "Suppressed", fontSize: 20, color: "#991b1b" }],
+              },
+              {
+                // 中央タブ (alignment: 1)
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                tabs: [{ pos: 100, alignment: 1, leader: "" }],
+                runs: [{ text: "\tABCD", fontSize: 20, color: "#0f172a" }],
+              },
+            ],
+          },
+          {
+            id: "txtListFixed",
+            kind: "text",
+            zIndex: 2,
+            x: 300,
+            y: 40,
+            width: 300,
+            height: 120,
+            geomWidth: 300,
+            geomHeight: 120,
+            hasExplicitBox: true,
+            padding: { top: 0, right: 0, bottom: 0, left: 0 },
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.2,
+              fontSize: 36,
+              listMarker: "* ",
+              listMarkerGeometry: { scale: 0.5, baselineOffset: 2, scaleWithText: false },
+              runs: [{ text: "Fixed bullet", fontSize: 36, color: "#0f172a" }],
+            }],
+          },
+          {
+            id: "tblNoTitleBorder",
+            kind: "table",
+            zIndex: 3,
+            x: 100,
+            y: 420,
+            width: 300,
+            height: 110,
+            tableName: "タイトル枠なし",
+            tableNameEnabled: true,
+            tableNameHeight: 30,
+            tableNameBorderEnabled: false,
+            tableNameShapeStyle: {
+              fillColor: "#f8fafc",
+              strokeColor: "#ef4444",
+              strokeWidth: 4,
+            },
+            tableNameTextStyle: { tsdFillColor: "#1d4ed8", fontSize: 18, align: "center" },
+            rows: [["C1", "C2"]],
+            columnWidths: [150, 150],
+            rowHeights: [80],
+            merges: [],
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc, { maxRenderWidth: 1200 });
+    assert.equal(res.ok, true);
+
+    // 1. paraBorders: 2 & ruleWidth: 3 で既定線描 (#0f172a, width=3) が描かれ、null (width=5) は抑止
+    assert.ok(
+      ops.some((o) => o.type === "stroke" && o.strokeStyle === "#0f172a" && o.lineWidth === 3),
+    );
+    assert.equal(ops.some((o) => o.type === "stroke" && o.lineWidth === 5), false);
+
+    // 2. 2行折り返し段落 (paraBorders: 4) の縦線が2行分の高さを持つ
+    const vMoves = [];
+    for (let i = 0; i + 1 < ops.length; i++) {
+      if (
+        ops[i].type === "moveTo" &&
+        ops[i + 1].type === "lineTo" &&
+        ops[i].x === ops[i + 1].x &&
+        ops[i].x === 50 &&
+        ops[i + 1].y > ops[i].y
+      ) {
+        vMoves.push(ops[i + 1].y - ops[i].y);
+      }
+    }
+    assert.ok(vMoves.some((h) => h > 30)); // 1行 (~24px) を超える 2行分高さ
+
+    // 3. 中央タブ: "ABCD" 幅=40px を boxLeft(50) + 100 (=150) に中央揃え -> x = 150 - 20 = 130
+    const centerTabOp = ops.find((o) => o.type === "fillText" && o.text === "ABCD");
+    assert.ok(centerTabOp);
+    assert.equal(Math.round(centerTabOp.x), 130);
+
+    // 4. scaleWithText: false -> 本文 36px でもリスト記号は基準 24 * 0.5 = 12px
+    const fixedBullet = ops.find((o) => o.type === "fillText" && o.text === "* ");
+    assert.ok(fixedBullet);
+    assert.ok(fixedBullet.font.includes("12px"));
+
+    // 5. tableNameBorderEnabled: false -> shapeStyle に strokeColor があってもタイトル枠線を描かない
+    assert.equal(ops.some((o) => o.type === "strokeRect" && o.strokeStyle === "#ef4444"), false);
+    const titleOp = ops.find((o) => o.type === "fillText" && o.text === "タイトル枠なし");
+    assert.ok(titleOp);
+    assert.equal(titleOp.fillStyle, "#1d4ed8");
+  } finally {
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });

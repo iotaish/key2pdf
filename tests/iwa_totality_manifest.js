@@ -31,6 +31,7 @@ export const SUPPORTED_ARCHIVE_TYPES = new Set([
   2032, // TSWP.HyperlinkFieldArchive
   2033, // TSWP.FilenameSmartFieldArchive
   2034, // TSWP.DateTimeSmartFieldArchive
+  2042, // TSWP.RubyFieldArchive
   2043, // TSWP.NumberAttachmentArchive
   3004, // TSD.ShapeArchive
   3005, // TSD.ImageArchive
@@ -39,15 +40,34 @@ export const SUPPORTED_ARCHIVE_TYPES = new Set([
   3008, // TSD.GroupArchive
   3009, // TSD.ConnectionLineArchive
   3015, // TSD.ShapeStyleArchive
+  3016, // TSD.MediaStyleArchive
+  5010, // TSCHPreUFF.ChartStyleArchive
+  5011, // TSCHPreUFF.ChartSeriesStyleArchive
+  5012, // TSCHPreUFF.ChartAxisStyleArchive
+  5013, // TSCHPreUFF.LegendStyleArchive
+  5014, // TSCHPreUFF.ChartNonStyleArchive
+  5015, // TSCHPreUFF.ChartSeriesNonStyleArchive
+  5016, // TSCHPreUFF.ChartAxisNonStyleArchive
   5021, // TSCH.ChartDrawableArchive
+  5022, // TSCH_Common.ChartStyleArchive
+  5023, // TSCH_Common.ChartNonStyleArchive
+  5024, // TSCH_Common.LegendStyleArchive
+  5026, // TSCH_Common.ChartAxisStyleArchive
+  5027, // TSCH_Common.ChartAxisNonStyleArchive
+  5028, // TSCH_Common.ChartSeriesStyleArchive
+  5029, // TSCH_Common.ChartSeriesNonStyleArchive
   6000, // TST.TableInfoArchive
   6001, // TST.TableModelArchive
   6002, // TST.Tile
+  6003, // TST.TableStyleArchive
   6004, // TST.CellStyleArchive
   6005, // TST.TableDataList
   6006, // TST.HeaderStorageBucket
   6144, // TST.MergeRegionMapArchive
+  6201, // TST.TableDataList (alt ID)
   6218, // TST.RichTextPayloadArchive
+  6305, // TST.StrokeSidecarArchive
+  6306, // TST.StrokeLayerArchive
 ]);
 
 /**
@@ -183,7 +203,6 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   2039, // TSWP.UnsupportedHyperlinkFieldArchive
   2040, // TSWP.BibliographySmartFieldArchive
   2041, // TSWP.TOCSmartFieldArchive
-  2042, // TSWP.RubyFieldArchive
   2050, // TSWP.TextStylePresetArchive
   2051, // TSWP.TOCSettingsArchive
   2052, // TSWP.TOCEntryInstanceArchive
@@ -198,34 +217,18 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   2411, // TSWP.FlowInfoContainerArchive
   3002, // TSD.DrawableArchive
   3003, // TSD.ContainerArchive
-  3016, // TSD.MediaStyleArchive
   3056, // TSD.CommentStorageArchive
   3086, // TSD.PencilAnnotationArchive
   3097, // TSD.StandinCaptionArchive
   5000, // TSCHPreUFF.ChartInfoArchive
   5002, // TSCHPreUFF.ChartGridArchive
   5004, // TSCH.ChartMediatorArchive
-  5010, // TSCHPreUFF.ChartStyleArchive
-  5011, // TSCHPreUFF.ChartSeriesStyleArchive
-  5012, // TSCHPreUFF.ChartAxisStyleArchive
-  5013, // TSCHPreUFF.LegendStyleArchive
-  5014, // TSCHPreUFF.ChartNonStyleArchive
-  5015, // TSCHPreUFF.ChartSeriesNonStyleArchive
-  5016, // TSCHPreUFF.ChartAxisNonStyleArchive
   5017, // TSCHPreUFF.LegendNonStyleArchive
   5020, // TSCH.ChartStylePreset
-  5022, // TSCH_Common.ChartStyleArchive
-  5023, // TSCH_Common.ChartNonStyleArchive
-  5024, // TSCH_Common.LegendStyleArchive
   5025, // TSCH_Common.LegendNonStyleArchive
-  5026, // TSCH_Common.ChartAxisStyleArchive
-  5027, // TSCH_Common.ChartAxisNonStyleArchive
-  5028, // TSCH_Common.ChartSeriesStyleArchive
-  5029, // TSCH_Common.ChartSeriesNonStyleArchive
   5030, // TSCH_Common.ReferenceLineStyleArchive
   5031, // TSCH_Common.ReferenceLineNonStyleArchive
   5129, // TSCH.StylePasteboardDataArchive
-  6003, // TST.TableStyleArchive
   6007, // TST.WPTableInfoArchive
   6008, // TSTStyleProp.TableStylePresetArchive
   6009, // TSTStyleProp.TableStrokePresetArchive
@@ -254,7 +257,6 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   6197, // TST.EmptyExpressionNodeArchive
   6198, // TST.LayoutHintArchive
   6199, // TST.CompletionTokenAttachmentArchive
-  6201, // TST.TableDataList (alt ID)
   6204, // TST.HiddenStateFormulaOwnerArchive
   6206, // TST.PopUpMenuModel
   6220, // TST.FilterSetArchive
@@ -267,8 +269,6 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   6298, // TST.VariableNodeArchive
   6299, // TST.InNodeArchive
   6302, // TST.DefaultCellStylesContainerArchive
-  6305, // TST.StrokeSidecarArchive
-  6306, // TST.StrokeLayerArchive
   6316, // TST.SummaryModelArchive
   6317, // TST.SummaryCellVendorArchive
   6318, // TST.CategoryOrderArchive
