@@ -308,10 +308,24 @@
     const caps = ["butt", "round", "square"];
     const joins = ["miter", "round", "bevel"];
     const rawDash = stroke.pattern?.pattern;
+    const rawCount = stroke.pattern?.count;
+    const patternCount = Number.isFinite(rawCount)
+      ? Math.max(0, Math.round(Number(rawCount)))
+      : null;
+    const effectiveDashSource = Array.isArray(rawDash)
+      ? (patternCount !== null && patternCount > 0
+        ? rawDash.slice(0, patternCount)
+        : patternCount === 0
+        ? []
+        : rawDash)
+      : null;
     let dashPattern;
-    if (patternType !== 1 && Array.isArray(rawDash) && rawDash.some((n) => Number(n) > 0)) {
-      dashPattern = rawDash.filter((n) => Number(n) > 0).map(Number);
-    } else if (patternType === 1) {
+    if (
+      patternType !== 1 && Array.isArray(effectiveDashSource) &&
+      effectiveDashSource.some((n) => Number(n) > 0)
+    ) {
+      dashPattern = effectiveDashSource.filter((n) => Number(n) > 0).map(Number);
+    } else if (patternType === 1 || patternCount === 0) {
       dashPattern = null;
     }
 
@@ -331,6 +345,31 @@
       }
     }
 
+    let frame;
+    if (stroke.frame && typeof stroke.frame === "object") {
+      const fr = stroke.frame;
+      const frameName = typeof fr.frameName === "string" && fr.frameName ? fr.frameName : null;
+      if (frameName) {
+        frame = {
+          frameName,
+          assetScale: Number.isFinite(fr.assetScale) && Number(fr.assetScale) > 0
+            ? Number(fr.assetScale)
+            : 1,
+        };
+      } else {
+        frame = null;
+      }
+    }
+
+    let patternedStroke;
+    if (stroke.patternedStroke && typeof stroke.patternedStroke === "object") {
+      const ps = stroke.patternedStroke;
+      const patternName = typeof ps.patternName === "string" && ps.patternName
+        ? ps.patternName
+        : null;
+      patternedStroke = patternName ? { patternName } : null;
+    }
+
     return {
       color: stroke.color ? (toRgba(stroke.color) || "#000000") : undefined,
       width: Number.isFinite(stroke.width) ? Number(stroke.width) : undefined,
@@ -342,6 +381,8 @@
       dashPattern,
       dashOffset: Number.isFinite(stroke.pattern?.phase) ? Number(stroke.pattern.phase) : undefined,
       smartStroke,
+      frame,
+      patternedStroke,
     };
   }
 
@@ -369,6 +410,8 @@
       out.miterLimit = parsed.miterLimit;
     }
     if (parsed.smartStroke?.strokeName) out.smartStroke = parsed.smartStroke;
+    if (parsed.frame?.frameName) out.frame = parsed.frame;
+    if (parsed.patternedStroke?.patternName) out.patternedStroke = parsed.patternedStroke;
     return out;
   }
 
@@ -406,6 +449,8 @@
       dashPattern: null,
       dashOffset: null,
       smartStroke: null,
+      frame: null,
+      patternedStroke: null,
       shadow: null,
       reflection: null,
       headLineEnd: null,
@@ -445,6 +490,8 @@
                 resolved.dashPattern = null;
                 resolved.dashOffset = null;
                 resolved.smartStroke = null;
+                resolved.frame = null;
+                resolved.patternedStroke = null;
               } else if (parsedStroke) {
                 if (parsedStroke.color !== undefined) resolved.strokeColor = parsedStroke.color;
                 if (parsedStroke.width !== undefined) resolved.strokeWidth = parsedStroke.width;
@@ -461,6 +508,12 @@
                 }
                 if (parsedStroke.smartStroke !== undefined) {
                   resolved.smartStroke = parsedStroke.smartStroke;
+                }
+                if (parsedStroke.frame !== undefined) {
+                  resolved.frame = parsedStroke.frame;
+                }
+                if (parsedStroke.patternedStroke !== undefined) {
+                  resolved.patternedStroke = parsedStroke.patternedStroke;
                 }
               }
             }

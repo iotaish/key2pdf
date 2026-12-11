@@ -11,6 +11,7 @@
     drawBoxShadowUnderlay,
     hasActiveSmartStroke,
     drawSmartStrokeFilledRegion,
+    drawFrameBorder,
     strokeCurrentPath,
     buildCanvasFillStyle,
     drawBitmapWithTechnique,
@@ -1045,7 +1046,9 @@
           drawBitmapWithTechnique(ctx, fillBitmap, style.fillImage, rx, ry, absW, absH);
           ctx.restore();
         }
-        if (strokeWidth > 0 && strokeColor) {
+        if (style.frame?.frameName) {
+          drawFrameBorder(ctx, rx, ry, absW, absH, style.frame, strokeColor, strokeWidth);
+        } else if (strokeWidth > 0 && strokeColor) {
           strokeCurrentPath(
             ctx,
             style,

@@ -12,8 +12,8 @@
     applyCanvasShadow,
     clearCanvasShadow,
     drawBoxShadowUnderlay,
-    applyStrokeStyle,
-    clearStrokeDash,
+    strokeCurrentPath,
+    strokeRectWithStyle,
     buildCanvasFillStyle,
     drawBitmapWithTechnique,
     drawBoxReflection,
@@ -294,8 +294,7 @@
               if (ms?.shadow) clearCanvasShadow(ctx);
             }
 
-            if (ms && Number(ms.strokeWidth) > 0 && ms.strokeColor) {
-              applyStrokeStyle(ctx, ms);
+            if (ms && ((Number(ms.strokeWidth) > 0 && ms.strokeColor) || ms.frame?.frameName)) {
               if (obj.maskPath || obj.maskRect) {
                 const mx = x + (obj.maskRect?.x || 0);
                 const my = y + (obj.maskRect?.y || 0);
@@ -316,12 +315,17 @@
                   ctx.beginPath();
                   ctx.rect(mx, my, mw, mh);
                 }
-                ctx.stroke();
+                strokeCurrentPath(ctx, ms, () => [[
+                  { x: mx, y: my },
+                  { x: mx + mw, y: my },
+                  { x: mx + mw, y: my + mh },
+                  { x: mx, y: my + mh },
+                  { x: mx, y: my },
+                ]]);
                 ctx.restore();
               } else {
-                ctx.strokeRect(x, y, w, h);
+                strokeRectWithStyle(ctx, x, y, w, h, ms);
               }
-              clearStrokeDash(ctx);
             }
 
             if (ms?.reflection && Number(ms.reflection.opacity) > 0) {

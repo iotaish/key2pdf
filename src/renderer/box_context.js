@@ -175,7 +175,48 @@
       dashPattern: s.dashPattern || null,
       dashOffset: Number.isFinite(s.dashOffset) ? Number(s.dashOffset) : null,
       smartStroke: s.smartStroke || null,
+      frame: s.frame || null,
+      patternedStroke: s.patternedStroke || null,
     };
+  }
+
+  /**
+   * TSD.PatternedStrokeArchive の patternName から決定的な破線パターンを解決する
+   * @param {object} style
+   * @returns {number[] | null}
+   */
+  function patternedStrokeDashPattern(style) {
+    const ps = style?.patternedStroke;
+    if (!ps || typeof ps !== "object") return null;
+    const name = typeof ps.patternName === "string" ? ps.patternName.trim().toLowerCase() : "";
+    if (!name) return null;
+    const w = Math.max(1, Number(style?.strokeWidth ?? style?.width) || 2);
+    if (/dot/.test(name) && !/dash/.test(name)) {
+      return [Number(w.toFixed(3)), Number((w * 1.4).toFixed(3))];
+    }
+    if (/dash.*dot|dot.*dash/.test(name)) {
+      return [
+        Number((w * 4).toFixed(3)),
+        Number((w * 1.5).toFixed(3)),
+        Number(w.toFixed(3)),
+        Number((w * 1.5).toFixed(3)),
+      ];
+    }
+    if (/short/.test(name)) {
+      return [Number((w * 2).toFixed(3)), Number((w * 1.5).toFixed(3))];
+    }
+    if (/long/.test(name)) {
+      return [Number((w * 5).toFixed(3)), Number((w * 2).toFixed(3))];
+    }
+    let hash = 2166136261 >>> 0;
+    for (let i = 0; i < name.length; i++) {
+      hash ^= name.charCodeAt(i);
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    return [
+      Number((w * (1.8 + (hash % 30) / 10)).toFixed(3)),
+      Number((w * (1.0 + ((hash >>> 6) % 20) / 10)).toFixed(3)),
+    ];
   }
 
   /**
@@ -211,7 +252,7 @@
     if (Array.isArray(style?.dashPattern) && style.dashPattern.some((n) => Number(n) > 0)) {
       return style.dashPattern.filter((n) => Number(n) > 0).map(Number);
     }
-    return smartStrokeDashPattern(style);
+    return smartStrokeDashPattern(style) || patternedStrokeDashPattern(style);
   }
 
   /**
@@ -644,8 +685,60 @@
    * @param {number} [overrideWidth]
    * @param {string} [overrideColor]
    */
+  function drawFrameBorder(ctx, rx, ry, absW, absH, frame, strokeColor, strokeWidth) {
+    if (!frame?.frameName || absW <= 0 || absH <= 0) return false;
+    const scale = Number.isFinite(Number(frame.assetScale)) && Number(frame.assetScale) > 0
+      ? Number(frame.assetScale)
+      : 1;
+    const w = Math.max(2, (Number(strokeWidth) || 3) * scale * 1.5);
+    const color = strokeColor || "#1f2937";
+    const name = String(frame.frameName).toLowerCase();
+    const baseAlpha = Number.isFinite(Number(ctx.globalAlpha)) ? Number(ctx.globalAlpha) : 1;
+
+    ctx.save();
+    if (/shadow|formal|drop/.test(name)) {
+      ctx.shadowColor = "rgba(0, 0, 0, 0.28)";
+      ctx.shadowBlur = Math.max(3, w * 1.2);
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = Math.max(2, w * 0.45);
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = w;
+      ctx.strokeRect(rx, ry, absW, absH);
+      clearCanvasShadow(ctx);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1, w * 0.25);
+      ctx.strokeRect(rx, ry, absW, absH);
+    } else if (/double|headline|ruled|classic/.test(name)) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = w;
+      ctx.strokeRect(rx, ry, absW, absH);
+      const inset = Math.max(2, w * 1.3);
+      if (absW > inset * 2 && absH > inset * 2) {
+        ctx.lineWidth = Math.max(1, w * 0.45);
+        ctx.strokeRect(rx + inset, ry + inset, absW - inset * 2, absH - inset * 2);
+      }
+    } else {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = w;
+      ctx.strokeRect(rx, ry, absW, absH);
+      const inset = Math.max(1.5, w * 0.8);
+      if (absW > inset * 2 && absH > inset * 2) {
+        ctx.globalAlpha = baseAlpha * 0.45;
+        ctx.lineWidth = Math.max(1, w * 0.35);
+        ctx.strokeRect(rx + inset, ry + inset, absW - inset * 2, absH - inset * 2);
+      }
+    }
+    ctx.globalAlpha = baseAlpha;
+    ctx.restore();
+    return true;
+  }
+
   function strokeRectWithStyle(ctx, x, y, w, h, style, overrideWidth, overrideColor) {
     const norm = normalizeStrokeStyle(style, overrideWidth, overrideColor);
+    if (norm.frame?.frameName) {
+      drawFrameBorder(ctx, x, y, w, h, norm.frame, norm.strokeColor, norm.strokeWidth);
+      return;
+    }
     if (hasActiveSmartStroke(norm)) {
       ctx.beginPath();
       ctx.rect(x, y, w, h);
@@ -804,9 +897,11 @@
     drawBoxShadowUnderlay,
     normalizeStrokeStyle,
     smartStrokeDashPattern,
+    patternedStrokeDashPattern,
     hasActiveSmartStroke,
     drawSmartStrokeBrush,
     drawSmartStrokeFilledRegion,
+    drawFrameBorder,
     resolveStrokeDash,
     applyStrokeStyle,
     clearStrokeDash,
