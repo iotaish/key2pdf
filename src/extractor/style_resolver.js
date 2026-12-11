@@ -386,13 +386,15 @@
             }
             if (sp.reflection && typeof sp.reflection === "object") {
               const ro = sp.reflection;
-              const opacity = Number.isFinite(ro.opacity)
-                ? Math.min(1, Math.max(0, Number(ro.opacity)))
-                : 1;
-              resolved.reflection = {
-                opacity,
-                transparency: Number((1 - opacity).toFixed(3)),
-              };
+              if (Number.isFinite(ro.opacity) && Number(ro.opacity) > 0) {
+                const opacity = Math.min(1, Number(ro.opacity));
+                resolved.reflection = {
+                  opacity,
+                  transparency: Number((1 - opacity).toFixed(3)),
+                };
+              } else {
+                resolved.reflection = null;
+              }
             }
             if (sp.shadow && typeof sp.shadow === "object") {
               resolved.shadow = parseShadowArchive(sp.shadow);
