@@ -156,9 +156,58 @@
     return color;
   }
 
+  function getArrowHeadSize(strokeWidth) {
+    return Math.max(13, (Number(strokeWidth) || 3) * 4.2);
+  }
+
+  function getArrowShaftSetback(lineEnd, strokeWidth) {
+    if (!lineEnd || lineEnd.isFilled === false) return 0;
+    // 塗りつぶし矢尻の先端から軸の角や丸端が突き出ないよう、矢尻内部 (先端から 75%) で軸を止める
+    return getArrowHeadSize(strokeWidth) * 0.75;
+  }
+
+  function trimPolylineEnds(points, tailTrim, headTrim) {
+    if (points.length < 2 || (tailTrim <= 0 && headTrim <= 0)) return points;
+    let totalLen = 0;
+    for (let i = 1; i < points.length; i++) {
+      totalLen += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    }
+    if (totalLen <= 1e-6) return points;
+    const sum = tailTrim + headTrim;
+    const scale = sum >= totalLen ? (totalLen * 0.9) / sum : 1;
+    const startDist = tailTrim * scale;
+    const endDist = totalLen - headTrim * scale;
+    if (endDist <= startDist) return [];
+
+    const out = [];
+    let acc = 0;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1];
+      const b = points[i];
+      const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+      const nextAcc = acc + segLen;
+      if (segLen > 1e-6) {
+        if (out.length === 0 && nextAcc >= startDist) {
+          const t = Math.max(0, Math.min(1, (startDist - acc) / segLen));
+          out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+        }
+        if (nextAcc >= endDist) {
+          const t = Math.max(0, Math.min(1, (endDist - acc) / segLen));
+          out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+          break;
+        }
+        if (out.length > 0 && nextAcc > startDist) {
+          out.push(b);
+        }
+      }
+      acc = nextAcc;
+    }
+    return out;
+  }
+
   function drawArrowHead(ctx, tipX, tipY, dirAngleRad, lineEnd, strokeColor, strokeWidth) {
     if (!lineEnd) return;
-    const size = Math.max(13, (Number(strokeWidth) || 3) * 4.2);
+    const size = getArrowHeadSize(strokeWidth);
     const halfWidth = size * 0.42;
     ctx.save();
     ctx.translate(tipX, tipY);
@@ -361,6 +410,10 @@
     }
     if (sampled.length < 2) return;
 
+    const tailTrim = getArrowShaftSetback(style.tailLineEnd, strokeWidth);
+    const headTrim = getArrowShaftSetback(style.headLineEnd, strokeWidth);
+    const strokePts = trimPolylineEnds(sampled, tailTrim, headTrim);
+
     ctx.save();
     ctx.strokeStyle = strokeColor;
     ctx.lineWidth = strokeWidth;
@@ -369,12 +422,14 @@
     if (style.dashPattern?.length) {
       ctx.setLineDash(style.dashPattern);
     }
-    ctx.beginPath();
-    ctx.moveTo(sampled[0].x, sampled[0].y);
-    for (let i = 1; i < sampled.length; i++) {
-      ctx.lineTo(sampled[i].x, sampled[i].y);
+    if (strokePts.length >= 2) {
+      ctx.beginPath();
+      ctx.moveTo(strokePts[0].x, strokePts[0].y);
+      for (let i = 1; i < strokePts.length; i++) {
+        ctx.lineTo(strokePts[i].x, strokePts[i].y);
+      }
+      ctx.stroke();
     }
-    ctx.stroke();
     ctx.setLineDash([]);
 
     if (style.tailLineEnd) {
@@ -723,14 +778,26 @@
       const lineW = Math.abs(w) <= 1e-4 ? 0 : w;
       const lineH = Math.abs(h) <= 1e-4 ? 0 : h;
       if (strokeWidth > 0 && strokeColor) {
+        const lineLen = Math.hypot(lineW, lineH);
+        const ux = lineLen > 1e-6 ? lineW / lineLen : 1;
+        const uy = lineLen > 1e-6 ? lineH / lineLen : 0;
+        const rawTailTrim = getArrowShaftSetback(style.tailLineEnd, strokeWidth);
+        const rawHeadTrim = getArrowShaftSetback(style.headLineEnd, strokeWidth);
+        const sumTrim = rawTailTrim + rawHeadTrim;
+        const trimScale = lineLen > 1e-6 && sumTrim >= lineLen ? (lineLen * 0.9) / sumTrim : 1;
+        const tailTrim = rawTailTrim * trimScale;
+        const headTrim = rawHeadTrim * trimScale;
+
         ctx.strokeStyle = strokeColor;
         ctx.lineWidth = strokeWidth;
         ctx.lineCap = "butt";
         if (style.dashPattern?.length) ctx.setLineDash(style.dashPattern);
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(x + lineW, y + lineH);
-        ctx.stroke();
+        if (lineLen > tailTrim + headTrim) {
+          ctx.beginPath();
+          ctx.moveTo(x + ux * tailTrim, y + uy * tailTrim);
+          ctx.lineTo(x + lineW - ux * headTrim, y + lineH - uy * headTrim);
+          ctx.stroke();
+        }
         ctx.setLineDash([]);
 
         const forwardAngle = Math.atan2(lineH, lineW);
