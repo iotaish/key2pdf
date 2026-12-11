@@ -802,6 +802,61 @@
    * @param {Set<string>} [visited]
    * @returns {object}
    */
+  const TABLE_GRID_STROKE_FIELDS = [
+    ["headerRowSeparatorStroke", "deprecatedHeaderRowSeparatorStroke"],
+    ["headerRowBorderStroke", "deprecatedHeaderRowBorderStroke"],
+    ["headerRowHorizontalStroke", "deprecatedHeaderRowHorizontalStroke"],
+    ["headerRowVerticalStroke", "deprecatedHeaderRowVerticalStroke"],
+    ["headerColumnBorderStroke", "deprecatedHeaderColumnBorderStroke"],
+    ["headerColumnSeparatorStroke", "deprecatedHeaderColumnSeparatorStroke"],
+    ["headerColumnHorizontalStroke", "deprecatedHeaderColumnHorizontalStroke"],
+    ["headerColumnVerticalStroke", "deprecatedHeaderColumnVerticalStroke"],
+    ["footerRowSeparatorStroke", "deprecatedFooterRowSeparatorStroke"],
+    ["footerRowBorderStroke", "deprecatedFooterRowBorderStroke"],
+    ["footerRowHorizontalStroke", "deprecatedFooterRowHorizontalStroke"],
+    ["footerRowVerticalStroke", "deprecatedFooterRowVerticalStroke"],
+    ["tableBodyHorizontalBorderStroke", "deprecatedTableBodyHorizontalBorderStroke"],
+    ["tableBodyVerticalBorderStroke", "deprecatedTableBodyVerticalBorderStroke"],
+    ["tableBodyHorizontalStroke", "deprecatedTableBodyHorizontalStroke"],
+    ["tableBodyVerticalStroke", "deprecatedTableBodyVerticalStroke"],
+  ];
+
+  const TABLE_VISIBILITY_FIELDS = [
+    "vStrokesVisible",
+    "hStrokesVisible",
+    "hrSeparatorVisible",
+    "hcSeparatorVisible",
+    "footerSeparatorVisible",
+    "tableBorderVisible",
+    "tableHeaderBorderVisible",
+  ];
+
+  /**
+   * TST.TableStylePropertiesArchive の新旧グリッド罫線フィールドを解決する
+   * @param {object | undefined} modernStroke
+   * @param {object | undefined} deprecatedStroke
+   * @returns {object | null | undefined}
+   */
+  function parseTableGridStroke(modernStroke, deprecatedStroke) {
+    if (modernStroke && typeof modernStroke === "object") {
+      return parseCellStroke(modernStroke);
+    }
+    if (deprecatedStroke && typeof deprecatedStroke === "object") {
+      if (deprecatedStroke.empty === true) return null;
+      if (deprecatedStroke.stroke && typeof deprecatedStroke.stroke === "object") {
+        return parseCellStroke(deprecatedStroke.stroke);
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * TST.TableStyleArchive (type 6003) の継承チェーンを解決する
+   * @param {Map<string, object>} un
+   * @param {string | undefined} styleId
+   * @param {Set<string>} [visited]
+   * @returns {object}
+   */
   function resolveTableStyle(un, styleId, visited = new Set()) {
     return walkStyleChain(
       un,
@@ -816,14 +871,22 @@
           if (tp.bandedFill && typeof tp.bandedFill === "object") {
             state.bandedFillColor = parseFillArchive(tp.bandedFill).fillColor;
           }
-          if (typeof tp.vStrokesVisible === "boolean") state.vStrokesVisible = tp.vStrokesVisible;
-          if (typeof tp.hStrokesVisible === "boolean") state.hStrokesVisible = tp.hStrokesVisible;
-          if (typeof tp.tableBorderVisible === "boolean") {
-            state.tableBorderVisible = tp.tableBorderVisible;
+          for (const visKey of TABLE_VISIBILITY_FIELDS) {
+            if (typeof tp[visKey] === "boolean") {
+              state[visKey] = tp[visKey];
+              state.hasGridSpec = true;
+            }
+          }
+          for (const [modernKey, depKey] of TABLE_GRID_STROKE_FIELDS) {
+            const parsed = parseTableGridStroke(tp[modernKey], tp[depKey]);
+            if (parsed !== undefined) {
+              state.gridStrokes[modernKey] = parsed;
+              state.hasGridSpec = true;
+            }
           }
         }
       },
-      () => ({ hasTableProperties: false }),
+      () => ({ hasTableProperties: false, hasGridSpec: false, gridStrokes: {} }),
       visited,
     );
   }

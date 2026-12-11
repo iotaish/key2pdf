@@ -14,16 +14,21 @@
     const rows = table.rows || [];
     if (rows.length === 0) return;
 
+    const titleH = table.tableNameEnabled && table.tableName
+      ? Math.max(0, Number(table.tableNameHeight || 28))
+      : 0;
     const colCount = Math.max(...rows.map((r) => r.length), 1);
     const totalW = table.width || 640;
     const colWidths = table.columnWidths?.length === colCount
       ? table.columnWidths
       : Array(colCount).fill(totalW / colCount);
-    const defaultRowH = table.height ? table.height / rows.length : 36;
+    const bodyHeight = table.height ? Math.max(0, table.height - titleH) : 0;
+    const defaultRowH = bodyHeight ? bodyHeight / rows.length : 36;
     const rowHeights = table.rowHeights?.length === rows.length
       ? table.rowHeights
       : Array(rows.length).fill(defaultRowH);
-    const totalH = table.height || rowHeights.reduce((s, h) => s + (Number(h) || defaultRowH), 0);
+    const totalH = table.height ||
+      (titleH + rowHeights.reduce((s, h) => s + (Number(h) || defaultRowH), 0));
 
     withBoxFrame(
       ctx,
@@ -38,6 +43,71 @@
       },
       ({ lineTransform }) => {
         const fontSize = table.fontSize || 24;
+
+        if (titleH > 0) {
+          const titleStyle = table.tableNameShapeStyle || {};
+          if (titleStyle.fillGradient || titleStyle.fillColor) {
+            ctx.fillStyle = buildCanvasFillStyle(ctx, titleStyle, table.x, table.y, totalW, titleH);
+            ctx.fillRect(table.x, table.y, totalW, titleH);
+          }
+          if (table.tableNameBorderEnabled === true || titleStyle.strokeColor) {
+            ctx.strokeStyle = titleStyle.strokeColor || table.borderColor || "#334155";
+            ctx.lineWidth = Number(titleStyle.strokeWidth || 1.5);
+            ctx.strokeRect(table.x, table.y, totalW, titleH);
+          }
+          const tStyle = table.tableNameTextStyle || {};
+          const tFs = Number(tStyle.fontSize || 18);
+          const tAlign = tStyle.align || "center";
+          const tPadX = 8;
+          const tContentW = Math.max(20, totalW - tPadX * 2);
+          const titlePara = {
+            align: tAlign,
+            lineHeight: 1.2,
+            fontSize: tFs,
+            runs: [{
+              text: String(table.tableName),
+              fontSize: tFs,
+              fontName: tStyle.fontName || null,
+              color: tStyle.color || "#0f172a",
+              bold: typeof tStyle.bold === "boolean" ? tStyle.bold : true,
+              italic: Boolean(tStyle.italic),
+              underline: Boolean(tStyle.underline),
+              strikethru: Boolean(tStyle.strikethru || tStyle.strikethrough),
+            }],
+          };
+          const titleLines = wrapStyledParagraph(ctx, titlePara, tContentW, tFs, charCache);
+          if (titleLines.length > 0) {
+            const laidOutTitle = [];
+            let ty = 0;
+            for (const line of titleLines) {
+              const metrics = resolveLineSpacingMetrics(ctx, titlePara, line, tFs);
+              laidOutTitle.push({ ...line, ...metrics, yOffset: ty });
+              ty += metrics.lineHeightPx;
+            }
+            const firstT = laidOutTitle[0];
+            const lastT = laidOutTitle[laidOutTitle.length - 1];
+            const inkTop = firstT.extraAboveBaseline;
+            const inkBot = lastT.yOffset + lastT.extraAboveBaseline + lastT.lineAscent +
+              lastT.lineDescent;
+            const titleStartY = table.y + Math.max(0, (titleH - (inkBot - inkTop)) / 2) - inkTop;
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(table.x, table.y, totalW, titleH);
+            ctx.clip();
+            ctx.textAlign = "left";
+            ctx.textBaseline = "alphabetic";
+            for (const line of laidOutTitle) {
+              let lineX = table.x + tPadX;
+              if (tAlign === "center") lineX = table.x + tPadX + (tContentW - line.width) / 2;
+              else if (tAlign === "right") lineX = table.x + tPadX + tContentW - line.width;
+              const baselineY = titleStartY + line.yOffset + line.lineAscent +
+                line.extraAboveBaseline;
+              drawStyledLineRuns(ctx, line, lineX, baselineY, textLines, charCache, lineTransform);
+            }
+            ctx.restore();
+          }
+        }
+
         const mergeHeadMap = new Map();
         const coveredCells = new Set();
         for (const m of table.merges || []) {
@@ -55,7 +125,7 @@
           }
         }
 
-        let curY = table.y;
+        let curY = table.y + titleH;
         for (let r = 0; r < rows.length; r++) {
           const rh = rowHeights[r] || defaultRowH;
           let curX = table.x;
