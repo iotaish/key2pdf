@@ -2669,3 +2669,363 @@ Deno.test("Wire Spec: TransformGradient/SmartStroke/Reflection の実バイナ�
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("Spec Wave 3a: ImageArchive(3005) の %PDF- プライマリに対する thumbnailData/databaseThumbnailData 優先解決・pasted-image 互換・DCTDecode 抽出を検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const originalCreateImageBitmap = globalThis.createImageBitmap;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  const blobs = [];
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+  globalThis.createImageBitmap = (blob) => {
+    blobs.push(blob);
+    return Promise.resolve({ width: 8, height: 8, close() {} });
+  };
+
+  const enc = (s) => new TextEncoder().encode(s);
+  const thumbPng = makeMinimalPngBytes();
+  // ヒューリスティック候補 (pasted-image-small-{n+1}.png) とは別内容・別長にして優先度を判別する
+  const heuristicPng = concatBytes([makeMinimalPngBytes(), new Uint8Array([0x41])]);
+  const smallPng = concatBytes([makeMinimalPngBytes(), new Uint8Array([0x42, 0x43])]);
+  const jpegThumb = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x4a, 0x46, 0xff, 0xd9]);
+  const jpegRaw = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x11, 0xff, 0xd9]);
+
+  const pdfA = enc("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n");
+  const pdfB = enc(
+    "%PDF-1.4\n% unique-length-pad-B\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n",
+  );
+  const pdfC = concatBytes([
+    enc(
+      `%PDF-1.4\n1 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegRaw.length} >>\nstream\n`,
+    ),
+    jpegRaw,
+    enc("\nendstream\nendobj\ntrailer\n<<>>\n%%EOF\n"),
+  ]);
+  const flateJpeg = new Uint8Array(
+    await new Response(
+      new Blob([jpegRaw]).stream().pipeThrough(new CompressionStream("deflate")),
+    ).arrayBuffer(),
+  );
+  const pdfD = concatBytes([
+    enc(
+      `%PDF-1.4\n1 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/FlateDecode /DCTDecode] /Length ${flateJpeg.length} >>\nstream\n`,
+    ),
+    flateJpeg,
+    enc("\nendstream\nendobj\ntrailer\n<<>>\n%%EOF\n"),
+  ]);
+  const pdfE = enc(
+    "%PDF-1.4\n% unique-length-pad-E!!\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n",
+  );
+
+  const iwa = buildIwaBytes(rt, [
+    {
+      id: 1,
+      messages: [{
+        type: 2,
+        data: { size: { width: 1280, height: 720 }, slideTree: { slides: [ref(2)] } },
+      }],
+    },
+    { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+    {
+      id: 3,
+      messages: [{
+        type: 5,
+        data: { drawablesZOrder: [ref(10), ref(11), ref(12), ref(13), ref(14)] },
+      }],
+    },
+    {
+      id: 10,
+      messages: [{
+        type: 3005,
+        data: {
+          super: { geometry: { position: { x: 40, y: 40 }, size: { width: 120, height: 90 } } },
+          data: ref(900),
+          thumbnailData: ref(950),
+        },
+      }],
+    },
+    {
+      id: 11,
+      messages: [{
+        type: 3005,
+        data: {
+          super: { geometry: { position: { x: 200, y: 40 }, size: { width: 120, height: 90 } } },
+          data: ref(910),
+        },
+      }],
+    },
+    {
+      id: 12,
+      messages: [{
+        type: 3005,
+        data: {
+          super: { geometry: { position: { x: 360, y: 40 }, size: { width: 120, height: 90 } } },
+          data: ref(920),
+        },
+      }],
+    },
+    {
+      id: 13,
+      messages: [{
+        type: 3005,
+        data: {
+          super: { geometry: { position: { x: 520, y: 40 }, size: { width: 120, height: 90 } } },
+          data: ref(921),
+        },
+      }],
+    },
+    {
+      id: 14,
+      messages: [{
+        type: 3005,
+        data: {
+          super: { geometry: { position: { x: 680, y: 40 }, size: { width: 120, height: 90 } } },
+          databaseData: ref(930),
+          databaseThumbnailData: ref(931),
+        },
+      }],
+    },
+  ]);
+
+  const keyBytes = await buildKeyContainer(rt, {
+    iwaFiles: { "Index/Slide.iwa": iwa },
+    extraFiles: {
+      "Data/pasted-image-900.pdf": pdfA,
+      "Data/pasted-image-small-901.png": heuristicPng,
+      "Data/pasted-image-910.pdf": pdfB,
+      "Data/pasted-image-small-911.png": smallPng,
+      "Data/doc-920.pdf": pdfC,
+      "Data/doc-921.pdf": pdfD,
+      "Data/doc-930.pdf": pdfE,
+      "Data/thumb-950.png": thumbPng,
+      "Data/thumb-931.jpg": jpegThumb,
+    },
+  });
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const items = doc.scenes[0].items.filter((i) => i.kind === "image");
+    assert.equal(items.length, 5);
+    const [imgA, imgB, , , imgE] = items;
+    assert.deepEqual(imgA.bytes, pdfA);
+    assert.deepEqual(imgA.thumbnailBytes, thumbPng);
+    assert.deepEqual(imgA.fallbackBytes, thumbPng);
+    assert.equal(imgA.thumbnailMimeType, "image/png");
+    assert.equal(imgA.fallbackMimeType, "image/png");
+    assert.deepEqual(imgB.bytes, pdfB);
+    assert.equal(imgB.thumbnailBytes, null);
+    assert.equal(imgB.fallbackBytes, null);
+    assert.deepEqual(imgE.bytes, pdfE);
+    assert.deepEqual(imgE.thumbnailBytes, jpegThumb);
+    assert.equal(imgE.thumbnailMimeType, "image/jpeg");
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+    assert.equal(ops.filter((o) => o.type === "drawImage").length, 5);
+    assert.equal(blobs.length, 5);
+    // A: thumbnailData の任意メディア (thumb-950.png) が pasted-image-small-901.png より優先される
+    assert.equal(blobs[0].type, "image/png");
+    assert.equal(blobs[0].size, thumbPng.length);
+    // B: thumbnailData が無い従来ケースは pasted-image-910.pdf → pasted-image-small-911.png
+    assert.equal(blobs[1].type, "image/png");
+    assert.equal(blobs[1].size, smallPng.length);
+    // C: 非圧縮 /DCTDecode JPEG XObject を PDF から直接抽出
+    assert.equal(blobs[2].type, "image/jpeg");
+    assert.equal(blobs[2].size, jpegRaw.length);
+    // D: FlateDecode + /DCTDecode の JPEG も抽出できる
+    assert.equal(blobs[3].type, "image/jpeg");
+    assert.equal(blobs[3].size, jpegRaw.length);
+    // E: databaseData / databaseThumbnailData 経由でもサムネイルが優先される
+    assert.equal(blobs[4].type, "image/jpeg");
+    assert.equal(blobs[4].size, jpegThumb.length);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+    globalThis.createImageBitmap = originalCreateImageBitmap;
+  }
+});
+
+Deno.test("Spec Wave 3b: 回転 ImageArchive(angle:45) + MaskArchive(3006) でマスククリップが回転フレーム内で適用されることを検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const originalCreateImageBitmap = globalThis.createImageBitmap;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+  globalThis.createImageBitmap = () => Promise.resolve({ width: 100, height: 100, close() {} });
+
+  const iwa = buildIwaBytes(rt, [
+    {
+      id: 1,
+      messages: [{
+        type: 2,
+        data: { size: { width: 1280, height: 720 }, slideTree: { slides: [ref(2)] } },
+      }],
+    },
+    { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+    { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(10), ref(12)] } }] },
+    {
+      id: 10,
+      messages: [{
+        type: 3005,
+        data: {
+          super: {
+            geometry: {
+              position: { x: 100, y: 100 },
+              size: { width: 200, height: 150 },
+              angle: 45,
+            },
+          },
+          data: ref(900),
+          mask: ref(11),
+        },
+      }],
+    },
+    {
+      id: 11,
+      messages: [{
+        type: 3006,
+        data: {
+          super: { geometry: { position: { x: 0, y: 0 }, size: { width: 200, height: 150 } } },
+          pathsource: {
+            editableBezierPathSource: {
+              naturalSize: { width: 200, height: 150 },
+              subpaths: [{
+                closed: true,
+                nodes: [
+                  {
+                    nodePoint: { x: 100, y: 0 },
+                    inControlPoint: { x: 100, y: 0 },
+                    outControlPoint: { x: 100, y: 0 },
+                    type: 1,
+                  },
+                  {
+                    nodePoint: { x: 200, y: 75 },
+                    inControlPoint: { x: 200, y: 75 },
+                    outControlPoint: { x: 200, y: 75 },
+                    type: 1,
+                  },
+                  {
+                    nodePoint: { x: 100, y: 150 },
+                    inControlPoint: { x: 100, y: 150 },
+                    outControlPoint: { x: 100, y: 150 },
+                    type: 1,
+                  },
+                  {
+                    nodePoint: { x: 0, y: 75 },
+                    inControlPoint: { x: 0, y: 75 },
+                    outControlPoint: { x: 0, y: 75 },
+                    type: 1,
+                  },
+                ],
+              }],
+            },
+          },
+        },
+      }],
+    },
+    {
+      id: 12,
+      messages: [{
+        type: 3005,
+        data: {
+          super: {
+            geometry: {
+              position: { x: 400, y: 100 },
+              size: { width: 100, height: 100 },
+              angle: 45,
+            },
+          },
+          data: ref(901),
+          mask: ref(13),
+        },
+      }],
+    },
+    {
+      id: 13,
+      messages: [{
+        type: 3006,
+        data: {
+          super: { geometry: { position: { x: 10, y: 10 }, size: { width: 50, height: 40 } } },
+        },
+      }],
+    },
+  ]);
+
+  const keyBytes = await buildKeyContainer(rt, {
+    iwaFiles: { "Index/Slide.iwa": iwa },
+    extraFiles: {
+      "Data/photo-900.png": makeMinimalPngBytes(),
+      "Data/photo-901.png": concatBytes([makeMinimalPngBytes(), new Uint8Array([0x99])]),
+    },
+  });
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const items = doc.scenes[0].items.filter((i) => i.kind === "image");
+    assert.equal(items.length, 2);
+    const [imgPath, imgRect] = items;
+    assert.equal(imgPath.angle, 45);
+    assert.deepEqual(imgPath.maskRect, { x: 0, y: 0, width: 200, height: 150 });
+    assert.ok(imgPath.maskPath?.elements?.length >= 4);
+    assert.equal(imgPath.maskAngle, 0);
+    assert.equal(imgRect.angle, 45);
+    assert.deepEqual(imgRect.maskRect, { x: 10, y: 10, width: 50, height: 40 });
+    assert.equal(imgRect.maskPath, null);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+
+    const rad45 = (-45 * Math.PI) / 180;
+    const opIndex = (pred) => ops.map((o, i) => (pred(o) ? i : -1)).filter((i) => i >= 0);
+    const rotateIdxs = opIndex(
+      (o) => o.type === "rotate" && Math.abs(o.rad - rad45) < 1e-9,
+    );
+    assert.equal(rotateIdxs.length, 2);
+    // 画像中心 (x + w/2, y + h/2) への translate → rotate → translate(-cx, -cy)
+    assert.ok(ops.some((o) => o.type === "translate" && o.x === 200 && o.y === 175));
+    assert.ok(ops.some((o) => o.type === "translate" && o.x === -200 && o.y === -175));
+    assert.ok(ops.some((o) => o.type === "translate" && o.x === 450 && o.y === 150));
+    assert.ok(ops.some((o) => o.type === "translate" && o.x === -450 && o.y === -150));
+
+    const clipIdxs = opIndex((o) => o.type === "clip");
+    assert.equal(clipIdxs.length, 2);
+    for (const c of clipIdxs) {
+      assert.ok(
+        rotateIdxs.some((r) => r < c),
+        `clip at op ${c} must be wrapped by a rotate transform`,
+      );
+    }
+    // maskPath のダイヤモンド先頭頂点 (100,0) → moveTo(200,100) も回転適用後にトレースされる
+    const firstMoveTo = ops.findIndex((o) => o.type === "moveTo" && o.x === 200 && o.y === 100);
+    assert.ok(firstMoveTo > rotateIdxs[0], "mask path must be traced inside the rotated frame");
+    // maskRect の矩形クリップも回転後に (410,110,50,40) で適用される
+    const rectIdx = ops.findIndex(
+      (o) => o.type === "rect" && o.x === 410 && o.y === 110 && o.w === 50 && o.h === 40,
+    );
+    assert.ok(rectIdx > rotateIdxs[1], "maskRect clip must be inside the rotated frame");
+    // drawImage はクリップの後、回転フレーム内で絶対座標 (x, y, w, h) に描画される
+    const drawIdxs = opIndex((o) => o.type === "drawImage");
+    assert.equal(drawIdxs.length, 2);
+    for (const d of drawIdxs) {
+      assert.ok(clipIdxs.some((c) => c < d), `drawImage at op ${d} must follow its clip`);
+    }
+    assert.deepEqual(
+      (({ x, y, w, h }) => ({ x, y, w, h }))(ops[drawIdxs[0]]),
+      { x: 100, y: 100, w: 200, h: 150 },
+    );
+    assert.deepEqual(
+      (({ x, y, w, h }) => ({ x, y, w, h }))(ops[drawIdxs[1]]),
+      { x: 400, y: 100, w: 100, h: 100 },
+    );
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+    globalThis.createImageBitmap = originalCreateImageBitmap;
+  }
+});
