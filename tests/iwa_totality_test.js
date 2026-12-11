@@ -3029,3 +3029,227 @@ Deno.test("Spec Wave 3b: 回転 ImageArchive(angle:45) + MaskArchive(3006) で�
     globalThis.createImageBitmap = originalCreateImageBitmap;
   }
 });
+
+Deno.test("Spec Wave 3c: maskAngle:30 の MaskArchive でクリップ前に rotate(maskAngle)、クリップ後かつ drawImage 前に rotate(-maskAngle) が適用され drawImage は画像回転フレームで描かれることを検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const originalCreateImageBitmap = globalThis.createImageBitmap;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+  globalThis.createImageBitmap = () => Promise.resolve({ width: 100, height: 100, close() {} });
+
+  const diamondPathSource = {
+    editableBezierPathSource: {
+      naturalSize: { width: 200, height: 150 },
+      subpaths: [{
+        closed: true,
+        nodes: [
+          {
+            nodePoint: { x: 100, y: 0 },
+            inControlPoint: { x: 100, y: 0 },
+            outControlPoint: { x: 100, y: 0 },
+            type: 1,
+          },
+          {
+            nodePoint: { x: 200, y: 75 },
+            inControlPoint: { x: 200, y: 75 },
+            outControlPoint: { x: 200, y: 75 },
+            type: 1,
+          },
+          {
+            nodePoint: { x: 100, y: 150 },
+            inControlPoint: { x: 100, y: 150 },
+            outControlPoint: { x: 100, y: 150 },
+            type: 1,
+          },
+          {
+            nodePoint: { x: 0, y: 75 },
+            inControlPoint: { x: 0, y: 75 },
+            outControlPoint: { x: 0, y: 75 },
+            type: 1,
+          },
+        ],
+      }],
+    },
+  };
+
+  const iwa = buildIwaBytes(rt, [
+    {
+      id: 1,
+      messages: [{
+        type: 2,
+        data: { size: { width: 1280, height: 720 }, slideTree: { slides: [ref(2)] } },
+      }],
+    },
+    { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+    { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(10), ref(12)] } }] },
+    {
+      id: 10,
+      messages: [{
+        type: 3005,
+        data: {
+          super: {
+            geometry: {
+              position: { x: 100, y: 100 },
+              size: { width: 200, height: 150 },
+              angle: 45,
+            },
+          },
+          data: ref(900),
+          mask: ref(11),
+        },
+      }],
+    },
+    {
+      id: 11,
+      messages: [{
+        type: 3006,
+        data: {
+          super: {
+            geometry: {
+              position: { x: 0, y: 0 },
+              size: { width: 200, height: 150 },
+              angle: 30,
+            },
+          },
+          pathsource: diamondPathSource,
+        },
+      }],
+    },
+    {
+      id: 12,
+      messages: [{
+        type: 3005,
+        data: {
+          super: {
+            geometry: {
+              position: { x: 400, y: 100 },
+              size: { width: 100, height: 100 },
+              angle: 45,
+            },
+          },
+          data: ref(901),
+          mask: ref(13),
+        },
+      }],
+    },
+    {
+      id: 13,
+      messages: [{
+        type: 3006,
+        data: {
+          super: {
+            geometry: {
+              position: { x: 10, y: 10 },
+              size: { width: 50, height: 40 },
+              angle: 30,
+            },
+          },
+        },
+      }],
+    },
+  ]);
+
+  const keyBytes = await buildKeyContainer(rt, {
+    iwaFiles: { "Index/Slide.iwa": iwa },
+    extraFiles: {
+      "Data/photo-900.png": makeMinimalPngBytes(),
+      "Data/photo-901.png": makeMinimalPngBytes(),
+    },
+  });
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const items = doc.scenes[0].items.filter((i) => i.kind === "image");
+    assert.equal(items.length, 2);
+    const [imgPath, imgRect] = items;
+    assert.equal(imgPath.angle, 45);
+    assert.equal(imgPath.maskAngle, 30);
+    assert.deepEqual(imgPath.maskRect, { x: 0, y: 0, width: 200, height: 150 });
+    assert.ok(imgPath.maskPath?.elements?.length >= 4);
+    assert.equal(imgRect.angle, 45);
+    assert.equal(imgRect.maskAngle, 30);
+    assert.deepEqual(imgRect.maskRect, { x: 10, y: 10, width: 50, height: 40 });
+    assert.equal(imgRect.maskPath, null);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+
+    const rad30 = (-30 * Math.PI) / 180;
+    const rad45 = (-45 * Math.PI) / 180;
+    const opIndex = (pred) => ops.map((o, i) => (pred(o) ? i : -1)).filter((i) => i >= 0);
+    const eqRad = (rad) => (o) => o.type === "rotate" && Math.abs(o.rad - rad) < 1e-9;
+    // rotate(maskAngle) はクリップ前、rotate(-maskAngle) はクリップ後かつ drawImage 前
+    const fwdIdxs = opIndex(eqRad(rad30));
+    const invIdxs = opIndex(eqRad(-rad30));
+    const angleIdxs = opIndex(eqRad(rad45));
+    const clipIdxs = opIndex((o) => o.type === "clip");
+    const drawIdxs = opIndex((o) => o.type === "drawImage");
+    assert.equal(fwdIdxs.length, 2);
+    assert.equal(invIdxs.length, 2);
+    assert.equal(angleIdxs.length, 2);
+    assert.equal(clipIdxs.length, 2);
+    assert.equal(drawIdxs.length, 2);
+    // zIndex順に image10 (maskPath) → image12 (maskRect のみ) の順で描画される
+    assert.ok(
+      clipIdxs[0] < drawIdxs[0] && drawIdxs[0] < clipIdxs[1] && clipIdxs[1] < drawIdxs[1],
+      "each drawImage must follow its own clip",
+    );
+
+    // 画像ごとのマスク中心と描画フレーム (maskRect のみのケースも maskAngle が反映されること)
+    const perImage = [
+      { mcx: 200, mcy: 175, x: 100, y: 100, w: 200, h: 150 },
+      { mcx: 435, mcy: 130, x: 400, y: 100, w: 100, h: 100 },
+    ];
+    perImage.forEach(({ mcx, mcy, x, y, w, h }, i) => {
+      const fwd = fwdIdxs[i];
+      const inv = invIdxs[i];
+      const clip = clipIdxs[i];
+      const draw = drawIdxs[i];
+      // rotate(maskAngle) → clip → rotate(-maskAngle) → drawImage の順序
+      assert.ok(fwd < clip, `image ${i}: rotate(maskAngle) at ${fwd} must precede clip at ${clip}`);
+      assert.ok(
+        clip < inv,
+        `image ${i}: clip at ${clip} must precede rotate(-maskAngle) at ${inv}`,
+      );
+      assert.ok(
+        inv < draw,
+        `image ${i}: rotate(-maskAngle) at ${inv} must precede drawImage at ${draw}`,
+      );
+      // 画像回転フレーム (angle:45) 内でマスククリップが適用される
+      assert.ok(angleIdxs[i] < fwd, `image ${i}: image rotate must precede mask rotate`);
+      // 回転はマスク中心 (mcx, mcy) の translate → rotate → translate(-mcx, -mcy) で包まれる
+      assert.deepEqual(ops[fwd - 1], { type: "translate", x: mcx, y: mcy });
+      assert.deepEqual(ops[fwd + 1], { type: "translate", x: -mcx, y: -mcy });
+      assert.deepEqual(ops[inv - 1], { type: "translate", x: mcx, y: mcy });
+      assert.deepEqual(ops[inv + 1], { type: "translate", x: -mcx, y: -mcy });
+      // drawImage 自体は画像回転フレームの絶対座標 (x, y, w, h) で描かれる
+      assert.deepEqual(
+        (({ x: dx, y: dy, w: dw, h: dh }) => ({ x: dx, y: dy, w: dw, h: dh }))(ops[draw]),
+        { x, y, w, h },
+      );
+    });
+
+    // maskPath 側: ダイヤモンド先頭頂点 (100,0) → moveTo(200,100) が rotate(maskAngle) と clip の間にトレースされる
+    const moveToIdx = ops.findIndex((o) => o.type === "moveTo" && o.x === 200 && o.y === 100);
+    assert.ok(
+      fwdIdxs[0] < moveToIdx && moveToIdx < clipIdxs[0],
+      "mask path must be traced between rotate(maskAngle) and clip",
+    );
+    // maskRect のみ側: rect(410,110,50,40) も rotate(maskAngle) と clip の間に適用される
+    const rectIdx = ops.findIndex(
+      (o) => o.type === "rect" && o.x === 410 && o.y === 110 && o.w === 50 && o.h === 40,
+    );
+    assert.ok(
+      fwdIdxs[1] < rectIdx && rectIdx < clipIdxs[1],
+      "maskRect must be traced between rotate(maskAngle) and clip",
+    );
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+    globalThis.createImageBitmap = originalCreateImageBitmap;
+  }
+});
