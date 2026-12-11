@@ -649,7 +649,8 @@
       const mult = rawAmt > 0 ? rawAmt : 1.0;
       const scaledBase = baseAscDesc * mult;
       extraAboveBaseline = Math.max(0, scaledBase - baseAscDesc);
-      lineHeightPx = Math.max(maxFs * 0.5, scaledBase + leadingPx);
+      // 段落前余白(spaceBefore)と併用される 0.2 等の上限クランプ解除（下限1pxのみ維持）
+      lineHeightPx = Math.max(1, scaledBase + leadingPx);
     }
 
     return {
