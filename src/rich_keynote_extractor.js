@@ -395,6 +395,36 @@
   }
 
   /**
+   * TSWP.ColumnsArchive を描画用の段組情報へ正規化する
+   * - equalColumns: { count, gap } の等幅段組
+   * - nonEqualColumns: { first, following: [{ gap, width }] } の個別幅段組
+   * @param {object} columnsArchive
+   * @returns {{ mode: "equal", count: number, gap: number } | { mode: "nonEqual", first: number, following: Array<{ gap: number, width: number }> } | null}
+   */
+  function normalizeColumnsArchive(columnsArchive) {
+    const ec = columnsArchive?.equalColumns;
+    if (ec) {
+      return {
+        mode: "equal",
+        count: Math.max(1, Math.round(Number(ec.count) || 1)),
+        gap: Math.max(0, Number(ec.gap) || 0),
+      };
+    }
+    const nec = columnsArchive?.nonEqualColumns;
+    if (nec) {
+      return {
+        mode: "nonEqual",
+        first: Math.max(0, Number(nec.first) || 0),
+        following: (Array.isArray(nec.following) ? nec.following : []).map((f) => ({
+          gap: Math.max(0, Number(f?.gap) || 0),
+          width: Math.max(0, Number(f?.width) || 0),
+        })),
+      };
+    }
+    return null;
+  }
+
+  /**
    * ColumnStyleArchive (type 2024) の継承チェーンを解決する
    * @param {Map<string, object>} un
    * @param {string | undefined} styleId
@@ -439,6 +469,24 @@
     }
     if (typeof cp.shrinkToFit === "boolean") {
       next.shrinkToFit = cp.shrinkToFit;
+    }
+    // 多段組 (columns): columnsNull は明示的な「段組なし」、columns は等幅/個別幅の段組設定
+    if (cp.columnsNull === true) {
+      next.columns = null;
+    } else if (cp.columns) {
+      next.columns = normalizeColumnsArchive(cp.columns);
+    }
+    if (typeof cp.continuous === "boolean") {
+      next.continuous = cp.continuous;
+    }
+    if (Number.isFinite(cp.minHorizontalInset)) {
+      next.minHorizontalInset = Number(cp.minHorizontalInset);
+    }
+    if (typeof cp.verticalText === "boolean") {
+      next.verticalText = cp.verticalText;
+    }
+    if (Number.isFinite(cp.writingDirection)) {
+      next.writingDirection = Number(cp.writingDirection);
     }
     return next;
   }
@@ -2790,6 +2838,8 @@
               padding: effectivePadding,
               verticalAlign: effectiveVerticalAlign,
               shrinkToFit: Boolean(layoutSt?.shrinkToFit),
+              columns: layoutSt?.columns ?? null,
+              columnContinuous: Boolean(layoutSt?.continuous),
               boxShapeStyle: isAutoSizedShapeText && hasVisibleShape ? shapeStyle : null,
               shapeFillColor: shapeStyle.fillColor || null,
               shapeFillGradient: shapeStyle.fillGradient || null,
