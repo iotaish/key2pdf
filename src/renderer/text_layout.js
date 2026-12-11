@@ -8,6 +8,7 @@
     withBoxFrame,
     applyCanvasShadow,
     clearCanvasShadow,
+    clearStrokeDash,
     buildCanvasFillStyle,
   } = renderer.box;
 
@@ -150,16 +151,26 @@
     return w;
   }
 
-  function nextTabStop(pos, tabs) {
+  function nextTabStopInfo(pos, tabs) {
     if (Array.isArray(tabs)) {
       let best = null;
       for (const t of tabs) {
         const p = Number(t?.pos);
-        if (Number.isFinite(p) && p > pos && (best === null || p < best)) best = p;
+        if (Number.isFinite(p) && p > pos && (!best || p < best.pos)) {
+          best = {
+            pos: p,
+            alignment: Number.isFinite(Number(t?.alignment)) ? Number(t.alignment) : 0,
+            leader: typeof t?.leader === "string" ? t.leader : "",
+          };
+        }
       }
       return best;
     }
     return null;
+  }
+
+  function nextTabStop(pos, tabs) {
+    return nextTabStopInfo(pos, tabs)?.pos ?? null;
   }
 
   function tabAdvanceWidth(pos, tabs, defaultTabStops, fontSize) {
@@ -300,18 +311,37 @@
       return [{ runs: [], width: 0, maxFontSize: defaultFs, lineIndexInPara: 0 }];
     }
 
+    const markerGeom = para.listMarkerGeometry;
     const runs = para.listMarker
       ? [
-        {
-          ...baseRuns[0],
-          text: para.listMarker,
-          color: para.listMarkerColor || baseRuns[0].color,
-          fontName: para.listMarkerFontName || baseRuns[0].fontName,
-          underline: false,
-          strikethru: false,
-          backgroundColor: null,
-          isListMarker: true,
-        },
+        (() => {
+          const baseFirst = baseRuns[0];
+          const baseMarkerFs = markerGeom && markerGeom.scaleWithText === false
+            ? 24
+            : Math.max(10, Number(baseFirst.fontSize) || defaultFs);
+          const markerFs = markerGeom && Number.isFinite(markerGeom.scale) && markerGeom.scale > 0
+            ? Math.max(8, Math.round(baseMarkerFs * markerGeom.scale))
+            : baseFirst.fontSize;
+          const markerShift = (Number(baseFirst.baselineShift) || 0) +
+            (markerGeom && Number.isFinite(markerGeom.baselineOffset)
+              ? Number(markerGeom.baselineOffset)
+              : 0);
+          return {
+            ...baseFirst,
+            text: para.listMarker,
+            fontSize: markerFs,
+            baselineShift: markerShift,
+            color: para.listMarkerColor || baseFirst.color,
+            fontName: para.listMarkerFontName || baseFirst.fontName,
+            textShadow: para.listMarkerShadow || baseFirst.textShadow || null,
+            textFillGradient: null,
+            underline: false,
+            strikethru: false,
+            backgroundColor: null,
+            rubyText: null,
+            isListMarker: true,
+          };
+        })(),
         ...baseRuns,
       ]
       : baseRuns;
@@ -358,11 +388,53 @@
       currentMaxFs = Math.max(currentMaxFs, runFs);
     };
 
-    for (const run of runs) {
-      const font = buildFont(run);
+    const runItems = runs.map((run) => ({
+      run,
+      font: buildFont(run),
+      runFs: Math.max(10, Number(run.fontSize) || defaultFs),
+      tokens: tokenizeRunText(run.text),
+    }));
+    const decChar = typeof para.decimalTab === "string" && para.decimalTab.length > 0
+      ? para.decimalTab
+      : ".";
+
+    const measureTabFieldAhead = (startRunIdx, startTokIdx) => {
+      let fullW = 0;
+      let beforeDecW = 0;
+      let foundDec = false;
+      for (let r = startRunIdx; r < runItems.length; r++) {
+        const item = runItems[r];
+        ctx.font = item.font;
+        const tStart = r === startRunIdx ? startTokIdx + 1 : 0;
+        let stop = false;
+        for (let k = tStart; k < item.tokens.length; k++) {
+          const t = item.tokens[k];
+          if (t.isTab || t.isBreak) {
+            stop = true;
+            break;
+          }
+          const tw = measureRunText(ctx, item.run, t.text, charCache);
+          if (!foundDec) {
+            const decIdx = t.text.indexOf(decChar);
+            if (decIdx >= 0) {
+              beforeDecW += decIdx > 0
+                ? measureRunText(ctx, item.run, t.text.slice(0, decIdx), charCache)
+                : 0;
+              foundDec = true;
+            } else {
+              beforeDecW += tw;
+            }
+          }
+          fullW += tw;
+        }
+        if (stop) break;
+      }
+      return { fullW, beforeDecW: foundDec ? beforeDecW : fullW };
+    };
+
+    for (let runIdx = 0; runIdx < runItems.length; runIdx++) {
+      const { run, font, runFs, tokens } = runItems[runIdx];
       ctx.font = font;
-      const runFs = Math.max(10, Number(run.fontSize) || defaultFs);
-      const tokens = tokenizeRunText(run.text);
 
       for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
         const tok = tokens[tIdx];
@@ -372,15 +444,51 @@
         }
 
         if (tok.isTab) {
-          let tabAdv = tabAdvanceWidth(currentLineWidth, paraTabs, paraDefaultTab, runFs);
+          let stopInfo = nextTabStopInfo(currentLineWidth, paraTabs);
+          if (!stopInfo || (stopInfo.alignment === 0 && !stopInfo.leader)) {
+            let tabAdv = tabAdvanceWidth(currentLineWidth, paraTabs, paraDefaultTab, runFs);
+            if (
+              currentLineWidth + tabAdv > lineMaxWidth(lines.length) &&
+              currentLineRuns.length > 0
+            ) {
+              pushCurrentLine();
+              tabAdv = tabAdvanceWidth(0, paraTabs, paraDefaultTab, runFs);
+            }
+            appendPiece(run, font, runFs, tok.text, tabAdv);
+            continue;
+          }
+          const field = measureTabFieldAhead(runIdx, tIdx);
+          ctx.font = font;
+          const anchorFor = (st) =>
+            st.alignment === 1
+              ? field.fullW / 2
+              : st.alignment === 2
+              ? field.fullW
+              : st.alignment === 3
+              ? field.beforeDecW
+              : 0;
+          let tabAdv = Math.max(0, stopInfo.pos - currentLineWidth - anchorFor(stopInfo));
           if (
             currentLineWidth + tabAdv > lineMaxWidth(lines.length) &&
             currentLineRuns.length > 0
           ) {
             pushCurrentLine();
-            tabAdv = tabAdvanceWidth(0, paraTabs, paraDefaultTab, runFs);
+            stopInfo = nextTabStopInfo(0, paraTabs);
+            tabAdv = stopInfo
+              ? Math.max(0, stopInfo.pos - anchorFor(stopInfo))
+              : tabAdvanceWidth(0, paraTabs, paraDefaultTab, runFs);
           }
-          appendPiece(run, font, runFs, tok.text, tabAdv);
+          currentLineRuns.push({
+            ...run,
+            _runRef: null,
+            text: "\t",
+            font,
+            width: tabAdv,
+            isTabRun: true,
+            tabLeader: stopInfo?.leader || "",
+          });
+          currentLineWidth += tabAdv;
+          currentMaxFs = Math.max(currentMaxFs, runFs);
           continue;
         }
 
@@ -641,6 +749,69 @@
     return colYs;
   }
 
+  /**
+   * 下線・打ち消し線 (run全体 または wordOnly 単語単位) を描画する
+   */
+  function drawTextDecorationLine(
+    ctx,
+    y,
+    color,
+    lineWidth,
+    wordOnly,
+    curX,
+    run,
+    charEntries,
+    lineTabs,
+    lineDefaultTab,
+    runStartPos,
+    charCache,
+  ) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    if (!wordOnly) {
+      ctx.beginPath();
+      ctx.moveTo(curX, y);
+      ctx.lineTo(curX + run.width, y);
+      ctx.stroke();
+      return;
+    }
+    const entries = charEntries ||
+      collectCharEntries(
+        ctx,
+        run.font,
+        String(run.text || ""),
+        run.width,
+        charCache,
+        run,
+        lineTabs,
+        lineDefaultTab,
+        runStartPos,
+      );
+    let segStart = null;
+    let segW = 0;
+    let penX = curX;
+    for (const entry of entries) {
+      if (!/\s/.test(entry.ch)) {
+        if (segStart === null) segStart = penX;
+        segW += entry.width;
+      } else if (segStart !== null && segW > 0) {
+        ctx.beginPath();
+        ctx.moveTo(segStart, y);
+        ctx.lineTo(segStart + segW, y);
+        ctx.stroke();
+        segStart = null;
+        segW = 0;
+      }
+      penX += entry.width;
+    }
+    if (segStart !== null && segW > 0) {
+      ctx.beginPath();
+      ctx.moveTo(segStart, y);
+      ctx.lineTo(segStart + segW, y);
+      ctx.stroke();
+    }
+  }
+
   function drawStyledLineRuns(
     ctx,
     line,
@@ -655,15 +826,6 @@
     const { lineAscent, lineDescent } = line;
     for (const run of line.runs || []) {
       if (!run.text) continue;
-      if (run.backgroundColor) {
-        ctx.fillStyle = run.backgroundColor;
-        ctx.fillRect(
-          curX,
-          baselineY - lineAscent,
-          run.width + 1,
-          Math.max((line.maxFontSize || 24) * 1.15, lineAscent + lineDescent),
-        );
-      }
       ctx.font = run.font;
       const fillColor = String(run.color || "#000000");
       const baseFs = Math.max(10, Number(run.fontSize) || 20);
@@ -676,7 +838,52 @@
         : run.superscript === 2
         ? baselineY + baseFs * 0.2
         : baselineY) - baselineShift;
-      ctx.fillStyle = fillColor;
+
+      if (run.isTabRun) {
+        if (run.tabLeader && run.width > 0) {
+          ctx.fillStyle = fillColor;
+          const lw = Math.max(1, Number(ctx.measureText(run.tabLeader).width) || fs * 0.4);
+          let lx = curX + 2;
+          while (lx + lw <= curX + run.width - 1) {
+            ctx.fillText(run.tabLeader, lx, runBaselineY);
+            lx += lw;
+          }
+        }
+        if (textLines && run.text.length > 0) {
+          pdfRuns.push({
+            text: run.text,
+            fontSize: fs,
+            isMono: isMonoFont(run.fontName),
+            width: run.width,
+            chars: [{ ch: "\t", width: run.width }],
+          });
+        }
+        curX += run.width;
+        continue;
+      }
+
+      if (run.backgroundColor) {
+        ctx.fillStyle = run.backgroundColor;
+        ctx.fillRect(
+          curX,
+          baselineY - lineAscent,
+          run.width + 1,
+          Math.max((line.maxFontSize || 24) * 1.15, lineAscent + lineDescent),
+        );
+      }
+
+      let runFillStyle = fillColor;
+      if (run.textFillGradient) {
+        runFillStyle = buildCanvasFillStyle(
+          ctx,
+          { fillGradient: run.textFillGradient, fillColor },
+          curX,
+          runBaselineY - lineAscent,
+          Math.max(1, run.width),
+          Math.max(1, lineAscent + lineDescent),
+        ) || fillColor;
+      }
+      ctx.fillStyle = runFillStyle;
       if (run.textShadow) {
         applyCanvasShadow(ctx, run.textShadow);
       }
@@ -780,24 +987,47 @@
       }
 
       if (run.underline) {
-        ctx.strokeStyle = run.underlineColor || fillColor;
-        ctx.lineWidth = Number(run.underlineWidth) > 0
-          ? Number(run.underlineWidth)
-          : Math.max(1, fs * 0.06);
-        ctx.beginPath();
-        ctx.moveTo(curX, runBaselineY + Math.max(2, lineDescent * 0.45));
-        ctx.lineTo(curX + run.width, runBaselineY + Math.max(2, lineDescent * 0.45));
-        ctx.stroke();
+        drawTextDecorationLine(
+          ctx,
+          runBaselineY + Math.max(2, lineDescent * 0.45),
+          run.underlineColor || fillColor,
+          Number(run.underlineWidth) > 0 ? Number(run.underlineWidth) : Math.max(1, fs * 0.06),
+          Boolean(run.wordUnderline),
+          curX,
+          run,
+          charEntries,
+          lineTabs,
+          lineDefaultTab,
+          runStartPos,
+          charCache,
+        );
       }
       if (run.strikethru) {
-        ctx.strokeStyle = run.strikethruColor || fillColor;
-        ctx.lineWidth = Number(run.strikethruWidth) > 0
-          ? Number(run.strikethruWidth)
-          : Math.max(1.5, fs * 0.07);
-        ctx.beginPath();
-        ctx.moveTo(curX, runBaselineY - lineAscent * 0.36);
-        ctx.lineTo(curX + run.width, runBaselineY - lineAscent * 0.36);
-        ctx.stroke();
+        drawTextDecorationLine(
+          ctx,
+          runBaselineY - lineAscent * 0.36,
+          run.strikethruColor || fillColor,
+          Number(run.strikethruWidth) > 0 ? Number(run.strikethruWidth) : Math.max(1.5, fs * 0.07),
+          Boolean(run.wordStrikethru),
+          curX,
+          run,
+          charEntries,
+          lineTabs,
+          lineDefaultTab,
+          runStartPos,
+          charCache,
+        );
+      }
+      if (run.rubyText) {
+        const rubyFs = Math.max(6, Math.round(fs * 0.5));
+        ctx.save();
+        ctx.font = buildFont({ ...run, fontSize: rubyFs, superscript: 0 });
+        ctx.fillStyle = runFillStyle;
+        const rubyW = Number(ctx.measureText(run.rubyText).width) || 0;
+        const rubyX = curX + (run.width - rubyW) / 2;
+        const rubyY = runBaselineY - lineAscent - Math.max(1, rubyFs * 0.15);
+        ctx.fillText(run.rubyText, rubyX, rubyY);
+        ctx.restore();
       }
       curX += run.width;
     }
@@ -886,7 +1116,8 @@
       let yOff = 0;
       let prevAfter = 0;
       let firstSeen = false;
-      for (const para of paragraphs) {
+      for (let paraIdx = 0; paraIdx < paragraphs.length; paraIdx++) {
+        const para = paragraphs[paraIdx];
         const scaledPara = scaleFactor < 1
           ? {
             ...para,
@@ -917,7 +1148,12 @@
             ...metrics,
             yOffset: yOff,
             align: para.align || align,
+            paraIndex: paraIdx,
             paraFillColor: para.paraFillColor || null,
+            paraBorders: Number(para.paraBorders || 0),
+            paraBorderStroke: para.paraBorderStroke ?? null,
+            ruleOffset: para.ruleOffset || null,
+            ruleWidth: para.ruleWidth ?? null,
             indentLeft: line.lineIndexInPara === 0 ? firstIndent : leftIndent,
             indentRight: rightIndent,
           });
@@ -1045,6 +1281,7 @@
         ctx.textAlign = "left";
         ctx.textBaseline = "alphabetic";
 
+        const borderGroups = new Map();
         for (const line of wrappedLines) {
           const colIdx = columnGeom ? line.column || 0 : -1;
           const col = colIdx >= 0 ? columnGeom.columns[colIdx] : null;
@@ -1074,6 +1311,28 @@
             ctx.fillRect(contentLeft, curY, contentW, line.lineHeightPx);
           }
 
+          if (line.paraBorders > 0 && line.paraBorderStroke !== null) {
+            const gKey = `${line.paraIndex}:${colIdx}`;
+            const existing = borderGroups.get(gKey);
+            if (!existing) {
+              borderGroups.set(gKey, {
+                minX: contentLeft,
+                maxX: contentLeft + contentW,
+                minY: curY,
+                maxY: curY + line.lineHeightPx,
+                paraBorders: line.paraBorders,
+                paraBorderStroke: line.paraBorderStroke,
+                ruleOffset: line.ruleOffset,
+                ruleWidth: line.ruleWidth,
+              });
+            } else {
+              existing.minX = Math.min(existing.minX, contentLeft);
+              existing.maxX = Math.max(existing.maxX, contentLeft + contentW);
+              existing.minY = Math.min(existing.minY, curY);
+              existing.maxY = Math.max(existing.maxY, curY + line.lineHeightPx);
+            }
+          }
+
           drawStyledLineRuns(
             ctx,
             line,
@@ -1083,6 +1342,44 @@
             charCache,
             lineTransform,
           );
+        }
+
+        for (const grp of borderGroups.values()) {
+          const bMode = grp.paraBorders;
+          const st = grp.paraBorderStroke || {};
+          const lw = Number(st.width) > 0
+            ? Number(st.width)
+            : (Number(grp.ruleWidth) > 0 ? Number(grp.ruleWidth) : 1);
+          const ox = Number(grp.ruleOffset?.x || 0);
+          const oy = Number(grp.ruleOffset?.y || 0);
+          const bx1 = grp.minX + ox;
+          const bx2 = Math.max(bx1, grp.maxX - ox);
+          const by1 = grp.minY + oy;
+          const by2 = grp.maxY + oy;
+          ctx.strokeStyle = st.color || "#0f172a";
+          ctx.lineWidth = lw;
+          if (Array.isArray(st.dashPattern) && st.dashPattern.length > 0) {
+            ctx.setLineDash(st.dashPattern.map(Number));
+          } else {
+            ctx.setLineDash([]);
+          }
+          ctx.beginPath();
+          if (bMode === 1 || bMode === 3 || bMode === 4) {
+            ctx.moveTo(bx1, by1);
+            ctx.lineTo(bx2, by1);
+          }
+          if (bMode === 2 || bMode === 3 || bMode === 4) {
+            ctx.moveTo(bx1, by2);
+            ctx.lineTo(bx2, by2);
+          }
+          if (bMode === 4) {
+            ctx.moveTo(bx1, by1);
+            ctx.lineTo(bx1, by2);
+            ctx.moveTo(bx2, by1);
+            ctx.lineTo(bx2, by2);
+          }
+          ctx.stroke();
+          clearStrokeDash(ctx);
         }
       },
     );

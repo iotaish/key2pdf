@@ -431,6 +431,23 @@
   }
 
   /**
+   * TSWP.RubyFieldArchive (type 2042) からルビ文字列を解決する
+   * @param {Map<string, object>} un
+   * @param {string | undefined} rubyId
+   * @returns {string | null}
+   */
+  function resolveRubyText(un, rubyId) {
+    if (!rubyId) return null;
+    const msgs = un.get(rubyId)?.messages || [];
+    for (const m of msgs) {
+      if (m?.info?.type === 2042 && typeof m.data?.rubyText === "string" && m.data.rubyText) {
+        return m.data.rubyText;
+      }
+    }
+    return null;
+  }
+
+  /**
    * TSWP Storage (type 2001 / 2005) から段落・文字ラン単位の装飾済みテキスト配列を抽出する
    * @param {Map<string, object>} un
    * @param {string | undefined} storageId
@@ -477,6 +494,7 @@
     const charEntries = normalizeStyleEntries(storageMsg.tableCharStyle?.entries);
     const layoutEntries = normalizeStyleEntries(storageMsg.tableLayoutStyle?.entries);
     const listEntries = normalizeStyleEntries(storageMsg.tableListStyle?.entries);
+    const rubyEntries = normalizeStyleEntries(storageMsg.tableRubyfield?.entries);
     const paraDataEntries = Array.isArray(storageMsg.tableParaData?.entries)
       ? storageMsg.tableParaData.entries
         .map((e) => ({
@@ -498,7 +516,7 @@
     };
 
     const splitPoints = new Set([0, rawText.length]);
-    for (const e of [...paraEntries, ...charEntries, ...highlightEntries]) {
+    for (const e of [...paraEntries, ...charEntries, ...highlightEntries, ...rubyEntries]) {
       if (e.index > 0 && e.index < rawText.length) splitPoints.add(e.index);
     }
     for (let i = 0; i < rawText.length; i++) {
@@ -519,6 +537,7 @@
     const baseStyle = resolveCharParaStyle(un, baseParaId);
     const listCounters = new Map();
     let paraStartCharIndex = 0;
+    let lastEmittedRubyId;
 
     const buildParagraph = (pStyle, runs, charStyleAtBreak = {}, paraIndex = 0) => {
       const listId = findParaStyleIdAt(listEntries, paraIndex) ||
@@ -528,6 +547,8 @@
       let listIndent = 0;
       let listMarkerColor = null;
       let listMarkerFontName = null;
+      let listMarkerGeometry = null;
+      let listMarkerShadow = null;
       if (listId) {
         const ls = resolveListStyle(un, listId);
         const lType = Number(ls.labelTypes?.[listLevel] ?? 0);
@@ -560,6 +581,8 @@
           listIndent = Math.max(textInd, ind);
           listMarkerColor = ls.fontColor || null;
           listMarkerFontName = ls.fontName || null;
+          listMarkerGeometry = ls.geometries?.[listLevel] || null;
+          listMarkerShadow = ls.shadow || null;
         }
       }
 
@@ -593,10 +616,27 @@
           : Number.isFinite(baseStyle.defaultTabStops)
           ? Number(baseStyle.defaultTabStops)
           : 0,
+        decimalTab: pStyle.decimalTab !== undefined
+          ? pStyle.decimalTab
+          : (baseStyle.decimalTab || null),
+        paraBorders: pStyle.paraBorders !== undefined
+          ? pStyle.paraBorders
+          : (baseStyle.paraBorders || 0),
+        paraBorderStroke: pStyle.paraBorderStroke !== undefined
+          ? pStyle.paraBorderStroke
+          : (baseStyle.paraBorderStroke || null),
+        ruleOffset: pStyle.ruleOffset !== undefined
+          ? pStyle.ruleOffset
+          : (baseStyle.ruleOffset || null),
+        ruleWidth: pStyle.ruleWidth !== undefined
+          ? pStyle.ruleWidth
+          : (baseStyle.ruleWidth ?? null),
         paraFillColor: pStyle.paraFillColor || null,
         listMarker,
         listMarkerColor,
         listMarkerFontName,
+        listMarkerGeometry,
+        listMarkerShadow,
         fontSize: charStyleAtBreak.fontSize || pStyle.fontSize || lastFontSize ||
           baseStyle.fontSize || options.defaultFontSize || 24,
         fontName: resolvedFontName,
@@ -619,6 +659,7 @@
         currentRuns = [];
         currentParaStyle = null;
         paraStartCharIndex = end;
+        lastEmittedRubyId = undefined;
         continue;
       }
 
@@ -632,6 +673,16 @@
       const pId = findParaStyleIdAt(paraEntries, start) || baseParaId;
       const cId = findStyleIdAt(charEntries, start);
       const hlId = findStyleIdAt(highlightEntries, start);
+      const rubyId = findStyleIdAt(rubyEntries, start);
+      let rubyText = null;
+      if (rubyId) {
+        if (rubyId !== lastEmittedRubyId) {
+          rubyText = resolveRubyText(un, rubyId);
+          lastEmittedRubyId = rubyId;
+        }
+      } else {
+        lastEmittedRubyId = undefined;
+      }
       const pResolved = resolveCharParaStyle(un, pId);
       const cResolved = cId ? resolveCharParaStyle(un, cId) : {};
       currentParaStyle = pResolved;
@@ -654,13 +705,16 @@
         fontSize: merged.capitalization === 2 ? Math.max(10, fontSize * 0.85) : fontSize,
         fontName: merged.fontName || undefined,
         color,
+        textFillGradient: merged.textFillGradient || null,
         backgroundColor: bg,
         bold,
         italic,
         underline: Boolean(merged.underline),
+        wordUnderline: Boolean(merged.wordUnderline),
         underlineColor: merged.underlineColor || null,
         underlineWidth: Number(merged.underlineWidth) > 0 ? Number(merged.underlineWidth) : null,
         strikethru: Boolean(merged.strikethru),
+        wordStrikethru: Boolean(merged.wordStrikethru),
         strikethruColor: merged.strikethruColor || null,
         strikethruWidth: Number(merged.strikethruWidth) > 0 ? Number(merged.strikethruWidth) : null,
         superscript: Number(merged.superscript || 0),
@@ -668,6 +722,7 @@
         baselineShift: Number.isFinite(merged.baselineShift) ? Number(merged.baselineShift) : 0,
         textStroke: merged.textStroke || null,
         textShadow: merged.textShadow || null,
+        rubyText,
       });
     }
 

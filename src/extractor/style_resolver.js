@@ -587,11 +587,20 @@
         } else if (cp.fontColor) {
           const fg = toRgba(cp.fontColor);
           if (fg) next.color = fg;
-        } else if (cp.tsdFillNull === true) {
-          next.color = null;
-        } else if (cp.tsdFill?.color) {
-          const fg = toRgba(cp.tsdFill.color);
-          if (fg) next.color = fg;
+        }
+        if (cp.tsdFillNull === true) {
+          next.textFillGradient = null;
+          if (!cp.fontColor && cp.fontColorNull !== true) next.color = null;
+        } else if (cp.tsdFill && typeof cp.tsdFill === "object") {
+          const pf = parseFillArchive(cp.tsdFill);
+          if (pf.fillGradient) {
+            next.textFillGradient = pf.fillGradient;
+          } else if (pf.fillColor) {
+            next.textFillGradient = null;
+            if (!cp.fontColor) next.color = pf.fillColor;
+          } else {
+            next.textFillGradient = null;
+          }
         }
 
         applyNullableProp(
@@ -605,6 +614,8 @@
         if (typeof cp.italic === "boolean") next.italic = cp.italic;
         if (Number.isFinite(cp.underline)) next.underline = Number(cp.underline) > 0;
         if (Number.isFinite(cp.strikethru)) next.strikethru = Number(cp.strikethru) > 0;
+        if (typeof cp.wordUnderline === "boolean") next.wordUnderline = cp.wordUnderline;
+        if (typeof cp.wordStrikethru === "boolean") next.wordStrikethru = cp.wordStrikethru;
         if (Number.isFinite(cp.underlineWidth) && Number(cp.underlineWidth) > 0) {
           next.underlineWidth = Number(cp.underlineWidth);
         }
@@ -690,6 +701,26 @@
         if (Number.isFinite(pp.firstLineIndent)) next.firstLineIndent = Number(pp.firstLineIndent);
         if (Number.isFinite(pp.rightIndent)) next.rightIndent = Number(pp.rightIndent);
         if (Number.isFinite(pp.defaultTabStops)) next.defaultTabStops = Number(pp.defaultTabStops);
+        applyNullableProp(next, "decimalTab", pp.decimalTabNull, pp.decimalTab, String);
+        if (Number.isFinite(pp.borders)) next.paraBorders = Number(pp.borders);
+        if (pp.strokeNull === true) {
+          next.paraBorderStroke = null;
+        } else if (pp.stroke && typeof pp.stroke === "object") {
+          const parsedStroke = parseStrokeArchive(pp.stroke);
+          if (parsedStroke === null) {
+            next.paraBorderStroke = null;
+          } else if (parsedStroke) {
+            next.paraBorderStroke = {
+              color: parsedStroke.color || "#000000",
+              width: Number.isFinite(parsedStroke.width) ? parsedStroke.width : undefined,
+              dashPattern: parsedStroke.dashPattern ?? null,
+            };
+          }
+        }
+        applyNullableProp(next, "ruleOffset", pp.ruleOffsetNull, pp.ruleOffset, parsePoint);
+        if (Number.isFinite(pp.ruleWidth) && Number(pp.ruleWidth) >= 0) {
+          next.ruleWidth = Number(pp.ruleWidth);
+        }
         if (pp.tabsNull === true) {
           next.tabs = null;
         } else if (pp.tabs && Array.isArray(pp.tabs.tabs)) {
@@ -737,6 +768,20 @@
         state.indents = mergeArr(state.indents, d.indents);
         state.textIndents = mergeArr(state.textIndents, d.textIndents);
         state.tieredNumbers = mergeArr(state.tieredNumbers, d.tieredNumbers);
+        if (Array.isArray(d.geometries) && d.geometries.length > 0) {
+          state.geometries = mergeArr(
+            state.geometries,
+            d.geometries.map((g) =>
+              g && typeof g === "object"
+                ? {
+                  scale: Number.isFinite(g.scale) ? Number(g.scale) : 1,
+                  baselineOffset: Number.isFinite(g.baselineOffset) ? Number(g.baselineOffset) : 0,
+                  scaleWithText: g.scaleWithText !== false,
+                }
+                : null
+            ),
+          );
+        }
         applyNullableProp(state, "fontColor", d.fontColorNull, d.fontColor, toRgba);
         applyNullableProp(state, "fontName", d.fontNameNull, d.fontName, String);
         applyNullableProp(state, "shadow", d.shadowNull, d.shadow, parseShadowArchive);
@@ -748,6 +793,7 @@
         indents: [],
         textIndents: [],
         tieredNumbers: [],
+        geometries: [],
         fontColor: null,
         fontName: null,
         shadow: null,
@@ -826,13 +872,6 @@
     );
   }
 
-  /**
-   * TST.TableStyleArchive (type 6003) の継承チェーンを解決する
-   * @param {Map<string, object>} un
-   * @param {string | undefined} styleId
-   * @param {Set<string>} [visited]
-   * @returns {object}
-   */
   const TABLE_GRID_STROKE_FIELDS = [
     ["headerRowSeparatorStroke", "deprecatedHeaderRowSeparatorStroke"],
     ["headerRowBorderStroke", "deprecatedHeaderRowBorderStroke"],
