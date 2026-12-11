@@ -1177,6 +1177,37 @@
     ctx.rect(rx, ry, absW, absH);
   }
 
+  // maskPath / maskRect 共通のマスククリップ適用ヘルパ
+  // マスク矩形 (mx, my, mw, mh) の中心で maskAngle 回転 → パス/矩形をクリップ →
+  // 逆回転で座標系を元に戻す。clip() は既存クリップを現在の座標変換で切り取る
+  // だけなので、逆回転しないと drawImage の画像本体まで maskAngle 分回転してしまう
+  function applyMaskClip(ctx, obj, x, y, w, h) {
+    const mx = x + (obj.maskRect?.x || 0);
+    const my = y + (obj.maskRect?.y || 0);
+    const mw = obj.maskRect?.width || w;
+    const mh = obj.maskRect?.height || h;
+    const maskAngle = Number(obj.maskAngle) || 0;
+    const mcx = mx + mw / 2;
+    const mcy = my + mh / 2;
+    if (maskAngle) {
+      ctx.translate(mcx, mcy);
+      ctx.rotate(toCanvasRadians(maskAngle));
+      ctx.translate(-mcx, -mcy);
+    }
+    if (obj.maskPath) {
+      traceShapePath(ctx, obj.maskPath, mx, my, mw, mh);
+    } else {
+      ctx.beginPath();
+      ctx.rect(mx, my, mw, mh);
+    }
+    ctx.clip();
+    if (maskAngle) {
+      ctx.translate(mcx, mcy);
+      ctx.rotate(-toCanvasRadians(maskAngle));
+      ctx.translate(-mcx, -mcy);
+    }
+  }
+
   function drawShapeItem(ctx, item) {
     const x = Number(item.x) || 0;
     const y = Number(item.y) || 0;
@@ -2435,29 +2466,10 @@
         ctx.rotate(toCanvasRadians(obj.angle));
         ctx.translate(-cx, -cy);
       }
-      if (obj.maskPath) {
-        const mx = x + (obj.maskRect?.x || 0);
-        const my = y + (obj.maskRect?.y || 0);
-        const mw = obj.maskRect?.width || w;
-        const mh = obj.maskRect?.height || h;
-        if (obj.maskAngle) {
-          const mcx = mx + mw / 2;
-          const mcy = my + mh / 2;
-          ctx.translate(mcx, mcy);
-          ctx.rotate(toCanvasRadians(obj.maskAngle));
-          ctx.translate(-mcx, -mcy);
-        }
-        traceShapePath(ctx, obj.maskPath, mx, my, mw, mh);
-        ctx.clip();
-      } else if (obj.maskRect) {
-        ctx.beginPath();
-        ctx.rect(
-          x + obj.maskRect.x,
-          y + obj.maskRect.y,
-          obj.maskRect.width,
-          obj.maskRect.height,
-        );
-        ctx.clip();
+      if (obj.maskPath || obj.maskRect) {
+        // maskAngle 回転 → クリップ → 逆回転を共通ヘルパで適用し、
+        // drawImage は画像回転フレームのまま (マスク回転の影響を受けずに) 描画する
+        applyMaskClip(ctx, obj, x, y, w, h);
       }
       ctx.drawImage(bitmap, x, y, w, h);
       ctx.restore();
