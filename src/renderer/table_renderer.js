@@ -99,9 +99,7 @@
 
             // 4辺別枠線: borders がオブジェクト (空オブジェクト {} を含む) の場合は辺ごとの設定のみを描き、
             // null/undefined (罫線スタイル未設定) のときのみ既定の strokeRect へフォールバックする
-            const cellBorders = customSt?.borders !== undefined
-              ? customSt.borders
-              : (cellObj?.borders ?? null);
+            const cellBorders = cellObj?.borders ?? customSt?.borders ?? null;
             if (cellBorders && typeof cellBorders === "object") {
               const edges = [
                 ["top", curX, curY, curX + drawW, curY],
