@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { buildIwaBytes, buildKeyContainer, loadRealIworkRuntime } from "./iwa_test_harness.js";
 import "../src/zip_reader.js";
 import "../src/pdf_builder.js";
 import "../src/rich_keynote_extractor.js";
@@ -3165,6 +3166,396 @@ Deno.test("CanvasRenderer: LineEndArchiveの各プリセットが極細線(1.5px
     // 塗りつぶし矢尻 4 個が fill、軸 7 本 + 非塗りつぶし矢尻 3 個が stroke
     assert.equal(ops.filter((o) => o.type === "fill").length, 4);
     assert.equal(ops.filter((o) => o.type === "stroke").length, 10);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("RichKeynoteExtractor (実Protobufワイヤ): tracking・baselineShift・tabs/defaultTabStops を抽出する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+  const ref = (id) => ({ identifier: BigInt(id) });
+
+  try {
+    const iwa = buildIwaBytes(rt, [
+      {
+        id: 1,
+        messages: [{
+          type: 2,
+          data: {
+            size: { width: 1920, height: 1080 },
+            slideTree: { slides: [ref(2)] },
+          },
+        }],
+      },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(10), isHidden: false } }] },
+      {
+        id: 9,
+        messages: [{
+          type: 9,
+          data: { slideProperties: { fill: { color: { r: 1, g: 1, b: 1, a: 1 } } } },
+        }],
+      },
+      {
+        id: 10,
+        messages: [{ type: 5, data: { style: ref(9), drawablesZOrder: [ref(20), ref(22)] } }],
+      },
+      {
+        id: 300,
+        messages: [{
+          type: 2025,
+          data: { super: { shapeProperties: { fill: { color: { r: 1, g: 1, b: 1, a: 1 } } } } },
+        }],
+      },
+      {
+        id: 20,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 100, y: 100 }, size: { width: 600, height: 200 } },
+              },
+              style: ref(300),
+            },
+            ownedStorage: ref(21),
+            isTextBox: true,
+          },
+        }],
+      },
+      {
+        id: 21,
+        messages: [{
+          type: 2001,
+          data: {
+            text: ["A\tB apple"],
+            tableCharStyle: {
+              entries: [
+                { characterIndex: 0, object: ref(30) },
+                { characterIndex: 3, object: ref(31) },
+              ],
+            },
+            tableParaStyle: { entries: [{ characterIndex: 0, object: ref(32) }] },
+          },
+        }],
+      },
+      // TSWP.CharacterStylePropertiesArchive: tracking (no=27, float) / baselineShift (no=14, float)
+      {
+        id: 30,
+        messages: [{
+          type: 2021,
+          data: { charProperties: { fontSize: 20, tracking: 0.1, baselineShift: 5 } },
+        }],
+      },
+      {
+        id: 31,
+        messages: [{
+          type: 2021,
+          data: { charProperties: { fontSize: 20, baselineShift: -2 } },
+        }],
+      },
+      // TSWP.ParagraphStylePropertiesArchive: tabs (no=25, TabsArchive) / defaultTabStops (no=4)
+      {
+        id: 32,
+        messages: [{
+          type: 2022,
+          data: {
+            paraProperties: {
+              alignment: 0,
+              defaultTabStops: 48,
+              tabs: {
+                tabs: [
+                  { position: 120, alignment: 2, leader: "." },
+                  { position: 60, alignment: 0, leader: "" },
+                ],
+              },
+            },
+          },
+        }],
+      },
+      // タブ・シフトなしのプレーンテキスト (デフォルト値の検証用)
+      {
+        id: 22,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 100, y: 400 }, size: { width: 600, height: 100 } },
+              },
+              style: ref(300),
+            },
+            ownedStorage: ref(23),
+            isTextBox: true,
+          },
+        }],
+      },
+      { id: 23, messages: [{ type: 2001, data: { text: ["plain"] } }] },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Document.iwa": iwa } });
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    assert.equal(doc.scenes.length, 1);
+
+    const txt = doc.scenes[0].items.find((i) => i.id === "text-20");
+    assert.ok(txt);
+    const para = txt.paragraphs[0];
+    // タブストップは pos 昇順に正規化され、alignment/leader が保持される
+    assert.deepEqual(para.tabs, [
+      { pos: 60, alignment: 0, leader: "" },
+      { pos: 120, alignment: 2, leader: "." },
+    ]);
+    assert.equal(para.defaultTabStops, 48);
+    assert.equal(para.runs.length, 2);
+    assert.equal(para.runs[0].text, "A\tB");
+    assert.ok(Math.abs(para.runs[0].tracking - 0.1) < 1e-6, `tracking=${para.runs[0].tracking}`);
+    assert.ok(
+      Math.abs(para.runs[0].baselineShift - 5) < 1e-6,
+      `baselineShift=${para.runs[0].baselineShift}`,
+    );
+    assert.equal(para.runs[1].text, " apple");
+    assert.equal(para.runs[1].tracking, 0);
+    assert.ok(Math.abs(para.runs[1].baselineShift + 2) < 1e-6);
+
+    // スタイル未指定の段落は tabs=null / baselineShift=0 がデフォルト
+    const plain = doc.scenes[0].items.find((i) => i.id === "text-22");
+    assert.ok(plain);
+    assert.equal(plain.paragraphs[0].tabs, null);
+    assert.equal(plain.paragraphs[0].runs[0].baselineShift, 0);
+    assert.equal(plain.paragraphs[0].runs[0].tracking, 0);
+
+    // 描画・PDF 化まで一気通貫で通ること (タブを含むテキストの描画パスを exercising)
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    assert.equal(pdfRes.pageCount, 1);
+    assert.ok(ops.some((o) => o.type === "fillText"));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: tracking・baselineShift・タブストップ・palt詰めを描画へ反映する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        id: "slide-1",
+        slideNumber: 1,
+        width: 1000,
+        height: 800,
+        background: { fillColor: "rgba(255, 255, 255, 1)", fillGradient: null },
+        items: [
+          {
+            id: "txt1",
+            kind: "text",
+            zIndex: 0,
+            x: 100,
+            y: 100,
+            width: 500,
+            height: 500,
+            geomWidth: 500,
+            geomHeight: 500,
+            hasExplicitBox: true,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [
+              // tracking 0.1 * fontSize 20 = +2px / glyph
+              {
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                runs: [{ text: "AB", fontSize: 20, color: "rgba(0, 0, 0, 1)", tracking: 0.1 }],
+              },
+              // tracking なしのコントロール (単一 fillText でそのまま描かれる)
+              {
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                runs: [{ text: "CD", fontSize: 20, color: "rgba(0, 0, 0, 1)" }],
+              },
+              // baselineShift (正で上へ) と上付き文字との合成
+              {
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                runs: [
+                  { text: "X", fontSize: 20, color: "rgba(0, 0, 0, 1)" },
+                  { text: "Y", fontSize: 20, color: "rgba(0, 0, 0, 1)", baselineShift: 6 },
+                  {
+                    text: "Z",
+                    fontSize: 20,
+                    color: "rgba(0, 0, 0, 1)",
+                    superscript: 1,
+                    baselineShift: 4,
+                  },
+                ],
+              },
+              // タブストップ pos=160 まで進む
+              {
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                tabs: [{ pos: 160, alignment: 0, leader: "" }],
+                runs: [{ text: "A\tB", fontSize: 20, color: "rgba(0, 0, 0, 1)" }],
+              },
+              // palt 詰め: （）が半幅アドバンスになる
+              {
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                runs: [{ text: "（HTML+JS）", fontSize: 20, color: "rgba(0, 0, 0, 1)" }],
+              },
+              // タブストップ未指定時は defaultTabStops=40 のデフォルトタブへフォールバック
+              {
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                defaultTabStops: 40,
+                runs: [{ text: "P\tQ", fontSize: 20, color: "rgba(0, 0, 0, 1)" }],
+              },
+            ],
+          },
+          // 狭いボックス: tracking ありだと "ABC" が 3 行に割れる (なしなら 2 行)
+          {
+            id: "txt2",
+            kind: "text",
+            zIndex: 1,
+            x: 700,
+            y: 100,
+            width: 30,
+            height: 200,
+            geomWidth: 30,
+            geomHeight: 200,
+            hasExplicitBox: true,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.2,
+              fontSize: 20,
+              runs: [{ text: "ABC", fontSize: 20, color: "rgba(0, 0, 0, 1)", tracking: 0.1 }],
+            }],
+          },
+          {
+            id: "txt3",
+            kind: "text",
+            zIndex: 2,
+            x: 700,
+            y: 400,
+            width: 30,
+            height: 200,
+            geomWidth: 30,
+            geomHeight: 200,
+            hasExplicitBox: true,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.2,
+              fontSize: 20,
+              runs: [{ text: "ABC", fontSize: 20, color: "rgba(0, 0, 0, 1)" }],
+            }],
+          },
+          // palt がなければ折り返す幅でも、詰めによって 1 行に収まる
+          {
+            id: "txt4",
+            kind: "text",
+            zIndex: 3,
+            x: 700,
+            y: 700,
+            width: 34,
+            height: 100,
+            geomWidth: 34,
+            geomHeight: 100,
+            hasExplicitBox: true,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.2,
+              fontSize: 20,
+              runs: [{ text: "（あ）", fontSize: 20, color: "rgba(0, 0, 0, 1)" }],
+            }],
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const textOps = ops.filter((o) => o.type === "fillText");
+    const find = (text, xPrefix) =>
+      textOps.filter((o) => o.text === text && (xPrefix === undefined || o.x >= xPrefix));
+
+    // 1. tracking: "AB" が glyph ごとに 10px + tracking*fontSize(2px) = 12px 刻みで配置される
+    const opA = find("A", 100).find((o) => o.x < 200);
+    const opB = find("B", 100).find((o) => o.x < 200);
+    assert.ok(opA && opB, "tracking run should be drawn per glyph");
+    assert.equal(opA.x, 104); // contentLeft = 100 + pad.left(4)
+    assert.equal(opB.x, 116); // 104 + 10 + 0.1*20
+    assert.equal(opA.y, opB.y);
+
+    // 2. tracking なしの "CD" は単一の fillText で x=104 に描かれる
+    const opCD = find("CD", 100);
+    assert.equal(opCD.length, 1);
+    assert.equal(opCD[0].x, 104);
+
+    // 3. baselineShift: Y は X より 6px 上、Z は上付き(-0.35*20=-7) と shift(-4) で 11px 上
+    const opX = find("X", 100)[0];
+    const opY = find("Y", 100)[0];
+    const opZ = find("Z", 100)[0];
+    assert.ok(opX && opY && opZ);
+    assert.equal(opY.y, opX.y - 6);
+    assert.equal(opZ.y, opX.y - 20 * 0.35 - 4);
+
+    // 4. タブ: "A" のあと tab は pos=160 のタブストップへ進み、"B" は 104+160=264 に描かれる
+    const opA2 = find("A", 100).find((o) => o.x === 104 && o.text === "A" && o.y > opX.y);
+    const opB2 = find("B", 100).find((o) => o.x > 200);
+    assert.ok(opA2 && opB2, "tab run should be drawn as A then B");
+    assert.equal(opB2.x, 264);
+
+    // 5. デフォルトタブ (defaultTabStops=40): "Q" は 104+40=144 に描かれる
+    const opQ = find("Q", 100).find((o) => o.x > 100);
+    assert.ok(opQ);
+    assert.equal(opQ.x, 144);
+
+    // 6. palt: "（" と "HTML+JS）" に分かれ、「HTML+JS）」は半幅詰め分 5px 進んだ位置から描かれる
+    const opOpen = find("（", 100)[0];
+    const opRest = find("HTML+JS）", 100)[0];
+    assert.ok(opOpen && opRest, `palt ops: ${textOps.map((o) => o.text).join(",")}`);
+    assert.equal(opOpen.x, 104);
+    assert.equal(opRest.x, 109); // 104 + (10 * 0.5)
+
+    // 7. 狭いボックスでのワードラップ: tracking ありは 3 行、なしは 2 行 ("AB" が1行になる)
+    // (txt2 は y=100 のボックス、txt3 は y=400 のボックスなので y 帯で区別する)
+    const ys2 = textOps.filter((o) => o.x === 704 && o.y < 300 && ["A", "B", "C"].includes(o.text))
+      .map((o) => o.y);
+    assert.equal(ys2.length, 3);
+    assert.ok(ys2[0] < ys2[1] && ys2[1] < ys2[2], "tracking run should wrap into 3 lines");
+    const opAB = textOps.find((o) => o.text === "AB" && o.x === 704 && o.y >= 300);
+    const opC = textOps.find((o) => o.text === "C" && o.x === 704 && o.y >= 300);
+    assert.ok(opAB && opC, "non-tracking run should wrap into AB / C");
+    assert.ok(opC.y > opAB.y);
+
+    // 8. palt 詰めにより「（あ）」は wrapWidth=26 でも 1 行に収まる
+    const opA3 = find("（", 700)[0];
+    const opAtoji = find("あ）", 700)[0];
+    assert.ok(opA3 && opAtoji);
+    assert.equal(opAtoji.y, opA3.y);
+    assert.equal(opAtoji.x, opA3.x + 5); // （ が半幅 (5px) 詰まる
   } finally {
     globalThis.OffscreenCanvas = originalOffscreen;
   }
