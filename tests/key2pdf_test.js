@@ -1942,3 +1942,232 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: 末尾改行の空段落を残
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("RichKeynoteExtractor & CanvasRenderer: bezierPathSourceの固有座標系スケーリングと微小高さ回転矢印の描画を保証する", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: {
+          size: { width: 1920, height: 1080 },
+          slideTree: { slides: [{ identifier: "n1" }] },
+        },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{
+        info: { type: 5 },
+        data: {
+          drawablesZOrder: [
+            { identifier: "docIcon" },
+            { identifier: "rotCircle" },
+            { identifier: "leftArrow" },
+          ],
+        },
+      }],
+    }],
+    ["fillStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: { shapeProperties: { fill: { color: { r: 0, g: 0, b: 0, a: 1 } } } },
+      }],
+    }],
+    ["arrowStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: {
+          shapeProperties: {
+            fill: {},
+            stroke: { color: { r: 0, g: 0, b: 0, a: 1 }, width: 7, pattern: { type: 1 } },
+            headLineEnd: {
+              identifier: "simple arrow",
+              isFilled: true,
+              endPoint: { x: 3, y: 0 },
+              path: {
+                elements: [
+                  { type: 1, points: [{ x: 0, y: 0 }] },
+                  { type: 2, points: [{ x: 3, y: 6 }] },
+                  { type: 2, points: [{ x: 6, y: 0 }] },
+                  { type: 5, points: [] },
+                ],
+              },
+            },
+          },
+        },
+      }],
+    }],
+    ["docIcon", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 150, y: 630 }, size: { width: 85.73, height: 111.02 } },
+            },
+            style: { identifier: "fillStyle" },
+            pathsource: {
+              bezierPathSource: {
+                naturalSize: { width: 85.73, height: 111.02 },
+                path: {
+                  elements: [
+                    { type: 1, points: [{ x: 0, y: 0 }] },
+                    { type: 2, points: [{ x: 279.25, y: 0 }] },
+                    { type: 2, points: [{ x: 279.25, y: 361.625 }] },
+                    { type: 2, points: [{ x: 0, y: 361.625 }] },
+                    { type: 5, points: [] },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      }],
+    }],
+    ["rotCircle", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 400, y: 100 }, size: { width: 100, height: 100 } },
+            },
+            style: { identifier: "fillStyle" },
+            pathsource: {
+              bezierPathSource: {
+                naturalSize: { width: 100, height: 100 },
+                path: {
+                  elements: [
+                    { type: 1, points: [{ x: 85.355339, y: 14.644661 }] },
+                    {
+                      type: 4,
+                      points: [
+                        { x: 104.881554, y: 34.170876 },
+                        { x: 104.881554, y: 65.829124 },
+                        { x: 85.355339, y: 85.355339 },
+                      ],
+                    },
+                    {
+                      type: 4,
+                      points: [
+                        { x: 65.829124, y: 104.881554 },
+                        { x: 34.170876, y: 104.881554 },
+                        { x: 14.644661, y: 85.355339 },
+                      ],
+                    },
+                    {
+                      type: 4,
+                      points: [
+                        { x: -4.881554, y: 65.829124 },
+                        { x: -4.881554, y: 34.170876 },
+                        { x: 14.644661, y: 14.644661 },
+                      ],
+                    },
+                    {
+                      type: 4,
+                      points: [
+                        { x: 34.170876, y: -4.881554 },
+                        { x: 65.829124, y: -4.881554 },
+                        { x: 85.355339, y: 14.644661 },
+                      ],
+                    },
+                    { type: 5, points: [] },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      }],
+    }],
+    ["leftArrow", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: {
+                position: { x: 430, y: 382 },
+                size: { width: 658, height: 2.201305815147797e-14 },
+                angle: 180,
+              },
+            },
+            style: { identifier: "arrowStyle" },
+            pathsource: {
+              bezierPathSource: {
+                naturalSize: { width: 658, height: 2.201305815147797e-14 },
+                path: {
+                  elements: [
+                    { type: 1, points: [{ x: 0, y: 0 }] },
+                    { type: 2, points: [{ x: 658, y: 2.201305815147797e-14 }] },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      }],
+    }],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => null,
+          parseChart: () => null,
+          parseTableRows: () => [],
+        },
+      });
+    },
+  };
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
+    const items = doc.scenes[0].items;
+    const icon = items.find((i) => i.id === "docIcon");
+    const circle = items.find((i) => i.id === "rotCircle");
+    const arrow = items.find((i) => i.id === "leftArrow");
+
+    assert.ok(Math.abs(icon.pathInfo.naturalWidth - 279.25) < 1e-4);
+    assert.ok(Math.abs(icon.pathInfo.naturalHeight - 361.625) < 1e-4);
+    assert.ok(Math.abs(circle.pathInfo.naturalWidth - 100) < 1e-3);
+    assert.ok(Math.abs(circle.pathInfo.naturalHeight - 100) < 1e-3);
+    assert.equal(arrow.isLine, true);
+    assert.equal(arrow.height, 0);
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    // docIcon の lineTo 頂点が 150+85.73, 630+111.02 に正規化されていること
+    const iconLineTos = ops.filter(
+      (o) => o.type === "lineTo" && o.x >= 150 && o.x <= 240 && o.y >= 630 && o.y <= 750,
+    );
+    assert.ok(
+      iconLineTos.some((o) => Math.abs(o.x - 235.73) < 0.1 && Math.abs(o.y - 741.02) < 0.1),
+    );
+    assert.ok(!ops.some((o) => o.type === "lineTo" && o.y > 800));
+
+    // leftArrow の線描画 (stroke) と矢尻 (fill) の両方が実行されること
+    const arrowRotIdx = ops.findIndex(
+      (o) => o.type === "rotate" && Math.abs(o.rad + Math.PI) < 1e-6,
+    );
+    assert.ok(arrowRotIdx >= 0);
+    const arrowOps = ops.slice(arrowRotIdx);
+    assert.ok(arrowOps.some((o) => o.type === "stroke"));
+    assert.ok(arrowOps.some((o) => o.type === "fill"));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
