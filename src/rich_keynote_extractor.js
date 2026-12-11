@@ -1389,7 +1389,9 @@
     const cps = pathsource.calloutPathSource;
     const sps = pathsource.scalarPathSource;
     const pps = pathsource.pointPathSource;
-    const src = bps || clps;
+    // 接続線 (3009) では connectionLinePathSource.super が実パス (type/outset 含む) を運ぶため clps を優先する。
+    // bezierPathSource が同時に存在しても shape 用の正規化 (bbox 基準化) は適用しない
+    const src = clps || bps;
 
     if (src?.path?.elements?.length) {
       let elements = src.path.elements.map((el) => ({

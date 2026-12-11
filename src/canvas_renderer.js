@@ -528,23 +528,69 @@
     };
   }
 
-  function evaluatePolylineOrQuad(points, originX, originY, fromBounds = null, toBounds = null) {
-    if (points.length === 3) {
-      const p0Old = { x: originX + points[0].x, y: originY + points[0].y };
-      const p1Old = { x: originX + points[1].x, y: originY + points[1].y };
-      const p2Old = { x: originX + points[2].x, y: originY + points[2].y };
+  /**
+   * 接続線パス要素を始点/終点図形 (fromBounds / toBounds) の移動へ追従させて再計算する。
+   * 端点は移動後ボックス中心へスナップし、それ以外の全点 (ベジェ制御点・中間点) は
+   * 旧弦 p0Old->pLastOld 上の along/perp 成分を新弦 p0New->pLastNew へ写像する
+   * (recalibrateMovedHandle と同じ弦フレーム写像を全点に適用)。
+   * along 成分は弦長比 L2/L1 でスケールされるため、ベジェの弧長比 (パラメータ比) と
+   * 端点での接線方向が保持されたまま曲線全体が追従する。写像はアフィンなので
+   * 曲線上の点 B(t) も点ごとに正しく写像される。
+   * @param {Array<object>} elements パス要素 (相対座標)
+   * @param {number} originX
+   * @param {number} originY
+   * @param {object | null} fromBounds
+   * @param {object | null} toBounds
+   * @returns {Array<object> | null} 移動が無い場合は null、追従ありの場合は再計算済み要素
+   */
+  function recalibrateConnectionElements(elements, originX, originY, fromBounds, toBounds) {
+    const list = elements || [];
+    const absOf = (p) => ({ x: originX + Number(p?.x || 0), y: originY + Number(p?.y || 0) });
+    let total = 0;
+    for (const el of list) total += (el.points || []).length;
+    if (total < 2) return null;
 
-      const fromCenter = getBoxCenter(fromBounds);
-      const toCenter = getBoxCenter(toBounds);
-      const p0 = fromCenter && Math.hypot(fromCenter.x - p0Old.x, fromCenter.y - p0Old.y) > 5
-        ? fromCenter
-        : p0Old;
-      const p2 = toCenter && Math.hypot(toCenter.x - p2Old.x, toCenter.y - p2Old.y) > 5
-        ? toCenter
-        : p2Old;
-      const p1 = p0 !== p0Old || p2 !== p2Old
-        ? recalibrateMovedHandle(p0Old, p1Old, p2Old, p0, p2)
-        : p1Old;
+    let p0Old = null;
+    let pLastOld = null;
+    for (const el of list) {
+      for (const p of el.points || []) {
+        const a = absOf(p);
+        if (!p0Old) p0Old = a;
+        pLastOld = a;
+      }
+    }
+
+    const fromCenter = getBoxCenter(fromBounds);
+    const toCenter = getBoxCenter(toBounds);
+    const p0New = fromCenter && Math.hypot(fromCenter.x - p0Old.x, fromCenter.y - p0Old.y) > 5
+      ? fromCenter
+      : p0Old;
+    const pLastNew = toCenter && Math.hypot(toCenter.x - pLastOld.x, toCenter.y - pLastOld.y) > 5
+      ? toCenter
+      : pLastOld;
+    if (p0New === p0Old && pLastNew === pLastOld) return null;
+
+    let idx = 0;
+    return list.map((el) => ({
+      ...el,
+      points: (el.points || []).map((p) => {
+        const a = absOf(p);
+        let mapped;
+        if (idx === 0) mapped = p0New;
+        else if (idx === total - 1) mapped = pLastNew;
+        else mapped = recalibrateMovedHandle(p0Old, a, pLastOld, p0New, pLastNew);
+        idx++;
+        return { x: mapped.x - originX, y: mapped.y - originY };
+      }),
+    }));
+  }
+
+  function evaluatePolylineOrQuad(points, originX, originY) {
+    if (points.length === 3) {
+      // fromBounds/toBounds の追従再計算 (recalibrateConnectionElements) 済みの点を受け取る
+      const p0 = { x: originX + points[0].x, y: originY + points[0].y };
+      const p1 = { x: originX + points[1].x, y: originY + points[1].y };
+      const p2 = { x: originX + points[2].x, y: originY + points[2].y };
 
       // Keynote の 3 点接続線では中央点 p1 が曲線上の t=0.5 通過点 B(0.5) を表すため、
       // 二次ベジェ制御点 C = 2*p1 - 0.5*(p0 + p2) へ変換して評価する
@@ -569,6 +615,14 @@
     });
   }
 
+  // 接続線の曲線要素 (type 3 / type 4) をポリライン近似するときの 1 セグメントあたりの分割数
+  const CONNECTION_CURVE_SAMPLES = 40;
+
+  /**
+   * 接続線パス要素 (TSP.Path 相当) をポリラインへサンプリングする。
+   * type 1: moveTo, type 2: lineTo, type 3: quadCurveTo (制御点+終点),
+   * type 4: curveTo (制御点x2+終点), type 5: closeSubpath (接続線では無視)
+   */
   function sampleConnectionElementPoints(elements, originX, originY) {
     const sampled = [];
     let cur = { x: originX, y: originY };
@@ -581,13 +635,29 @@
       } else if (t === 2 && pts[0]) {
         cur = { x: originX + pts[0].x, y: originY + pts[0].y };
         sampled.push(cur);
+      } else if (t === 3 && pts.length >= 2) {
+        // 2次ベジェ (TSP.Path.ElementType quadCurveTo): 現在点 -> 制御点 pts[0] -> 終点 pts[1]
+        // Canvas2D の quadraticCurveTo と同じ評価式 B(u) = (1-u)^2*p0 + 2(1-u)u*c + u^2*p1
+        const p0 = cur;
+        const c = { x: originX + pts[0].x, y: originY + pts[0].y };
+        const p1 = { x: originX + pts[1].x, y: originY + pts[1].y };
+        for (let i = 1; i <= CONNECTION_CURVE_SAMPLES; i++) {
+          const u = i / CONNECTION_CURVE_SAMPLES;
+          const omu = 1 - u;
+          sampled.push({
+            x: omu * omu * p0.x + 2 * omu * u * c.x + u * u * p1.x,
+            y: omu * omu * p0.y + 2 * omu * u * c.y + u * u * p1.y,
+          });
+        }
+        cur = p1;
       } else if (t === 4 && pts.length >= 3) {
+        // 3次ベジェ (TSP.Path.ElementType curveTo): 現在点 -> 制御点 pts[0] -> 制御点 pts[1] -> 終点 pts[2]
         const p0 = cur;
         const p1 = { x: originX + pts[0].x, y: originY + pts[0].y };
         const p2 = { x: originX + pts[1].x, y: originY + pts[1].y };
         const p3 = { x: originX + pts[2].x, y: originY + pts[2].y };
-        for (let i = 1; i <= 40; i++) {
-          const u = i / 40;
+        for (let i = 1; i <= CONNECTION_CURVE_SAMPLES; i++) {
+          const u = i / CONNECTION_CURVE_SAMPLES;
           const omu = 1 - u;
           sampled.push({
             x: omu ** 3 * p0.x + 3 * omu ** 2 * u * p1.x + 3 * omu * u ** 2 * p2.x + u ** 3 * p3.x,
@@ -600,8 +670,63 @@
     return sampled;
   }
 
+  /**
+   * サンプリング済み接続線ポリラインの端点における矢尻の向き (角度) を返す。
+   * ベジェを密にサンプリングしているため端点直近の評価点対がほぼ接線方向をなすが、
+   * 端点と一致する評価点 (距離 <= 1e-6) しか無いと角度が NaN になるため、
+   * 端点と一致しない最初の評価点 q を採る。返り値は「内側の評価点 q -> 端点」の方向、
+   * すなわち始点側ではパスの逆向き、終点側では進行方向 (どちらも端点から外向き)。
+   * @param {Array<{x:number,y:number}>} points
+   * @param {boolean} atStart true なら始点側、false なら終点側
+   */
+  function connectionEndTangentAngle(points, atStart) {
+    if (points.length < 2) return 0;
+    const endIdx = atStart ? 0 : points.length - 1;
+    const end = points[endIdx];
+    for (let k = 1; k < points.length; k++) {
+      const q = points[atStart ? k : endIdx - k];
+      const dx = end.x - q.x;
+      const dy = end.y - q.y;
+      if (Math.hypot(dx, dy) > 1e-6) {
+        return Math.atan2(dy, dx);
+      }
+    }
+    return 0;
+  }
+
   function drawConnectionItem(ctx, item) {
-    const elements = item.pathInfo?.elements || [];
+    let elements = item.pathInfo?.elements || [];
+    if (elements.length === 0) return;
+
+    // パス要素は naturalSize 座標系で保持されるため、実フレーム (item.width/height) へスケールする
+    // (traceShapePath と同じ absW/natW スケール。接続線は通常 naturalSize==フレームサイズ)
+    const natW = Number(item.pathInfo?.naturalWidth) || 0;
+    const natH = Number(item.pathInfo?.naturalHeight) || 0;
+    const frameW = Number(item.width) || 0;
+    const frameH = Number(item.height) || 0;
+    const sx = natW > 0 && frameW > 0 ? frameW / natW : 1;
+    const sy = natH > 0 && frameH > 0 ? frameH / natH : 1;
+    if (Math.abs(sx - 1) > 1e-9 || Math.abs(sy - 1) > 1e-9) {
+      elements = elements.map((el) => ({
+        ...el,
+        points: (el.points || []).map((p) => ({
+          x: Number(p.x || 0) * sx,
+          y: Number(p.y || 0) * sy,
+        })),
+      }));
+    }
+
+    // 始点/終点図形 (fromBounds/toBounds) が移動していれば、端点スナップ + 制御点の弦フレーム追従で
+    // 曲線 (type 3 / type 4) ・多点ポリラインをまとめて再計算する
+    const recalibrated = recalibrateConnectionElements(
+      elements,
+      item.x,
+      item.y,
+      item.fromBounds,
+      item.toBounds,
+    );
+    if (recalibrated) elements = recalibrated;
+
     const pts = elements.flatMap((el) => el.points || []);
     if (pts.length < 2) return;
 
@@ -630,7 +755,7 @@
       }
       sampled = s1 > s0 ? raw.slice(s0, s1 + 1) : raw;
     } else {
-      const evalPt = evaluatePolylineOrQuad(pts, item.x, item.y, item.fromBounds, item.toBounds);
+      const evalPt = evaluatePolylineOrQuad(pts, item.x, item.y);
       const steps = 240;
       let startIdx = 0;
       if (item.fromBounds) {
@@ -683,14 +808,12 @@
 
     if (style.tailLineEnd) {
       const p0 = sampled[0];
-      const pNext = sampled[Math.min(5, sampled.length - 1)];
-      const angle = Math.atan2(p0.y - pNext.y, p0.x - pNext.x);
+      const angle = connectionEndTangentAngle(sampled, true);
       drawArrowHead(ctx, p0.x, p0.y, angle, style.tailLineEnd, strokeColor, strokeWidth);
     }
     if (style.headLineEnd) {
       const pEnd = sampled[sampled.length - 1];
-      const pPrev = sampled[Math.max(0, sampled.length - 6)];
-      const angle = Math.atan2(pEnd.y - pPrev.y, pEnd.x - pPrev.x);
+      const angle = connectionEndTangentAngle(sampled, false);
       drawArrowHead(ctx, pEnd.x, pEnd.y, angle, style.headLineEnd, strokeColor, strokeWidth);
     }
     ctx.restore();
