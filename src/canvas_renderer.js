@@ -2826,12 +2826,14 @@
         obj.y + obj.height -
         Math.max(0, Math.min(obj.height, ((Number(val || 0) - axisMin) / axisRange) * obj.height));
 
-      ctx.strokeStyle = "#334155";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(obj.x, obj.y + obj.height);
-      ctx.lineTo(obj.x + obj.width, obj.y + obj.height);
-      ctx.stroke();
+      if (chart.showCategoryAxis !== false) {
+        ctx.strokeStyle = "#334155";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(obj.x, obj.y + obj.height);
+        ctx.lineTo(obj.x + obj.width, obj.y + obj.height);
+        ctx.stroke();
+      }
 
       // Y軸: 縦軸ライン + 目盛 + スケールラベル
       if (chart.showValueAxis !== false) {
@@ -2854,7 +2856,7 @@
           ctx.moveTo(obj.x - 4, ty);
           ctx.lineTo(obj.x, ty);
           ctx.stroke();
-          ctx.fillText(fmtNum(tv), obj.x - 6, ty);
+          if (chart.showValueAxisLabels !== false) ctx.fillText(fmtNum(tv), obj.x - 6, ty);
         }
       }
 
