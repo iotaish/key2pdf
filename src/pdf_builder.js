@@ -173,7 +173,7 @@
             const cp = ce.ch?.codePointAt(0);
             if (cp == null || cp < 0x20) continue;
             const key = `${run.isMono ? 1 : 0}\0${ce.ch}`;
-            if (!keyToEntry.has(key) && entries.length < 65000) {
+            if (!keyToEntry.has(key) && entries.length < 64999) {
               const cid = entries.length + 1;
               const unitWidth = Math.max(
                 0,
@@ -187,10 +187,114 @@
         }
       }
     }
-    return { keyToEntry, entries };
+
+    // 行末で直後ボックスの文字列が URL 抽出に連結されるのを防ぐ幅 0 の空白区切り (U+0020)
+    let sepCid = 0;
+    if (entries.length > 0 && entries.length < 65000) {
+      sepCid = entries.length + 1;
+      entries.push({ cid: sepCid, ch: " ", unitWidth: 0 });
+    }
+    return { keyToEntry, entries, sepCid };
   }
 
-  function buildPageTextStream(page, wPt, hPt, keyToEntry) {
+  function escapePdfString(str) {
+    return String(str).replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+  }
+
+  function normalizeLinkUri(rawUrl) {
+    try {
+      return encodeURI(decodeURI(rawUrl));
+    } catch {
+      try {
+        return encodeURI(rawUrl);
+      } catch {
+        return rawUrl;
+      }
+    }
+  }
+
+  function extractPageLinkAnnotations(page, wPt, hPt) {
+    const textLines = page.textLines || [];
+    if (textLines.length === 0) return [];
+    const sceneW = page.sceneWidth || page.pixelWidth || wPt;
+    const sceneH = page.sceneHeight || page.pixelHeight || hPt;
+    const scaleX = wPt / sceneW;
+    const scaleY = hPt / sceneH;
+    const fmt = (n) => Number(n).toFixed(2).replace(/\.00$/, "");
+    const urlRe = /https?:\/\/[^\s\u3000<>"'（）()「」【】『』［］\[\]{}、。，．]+/g;
+    const links = [];
+
+    for (const line of textLines) {
+      const runs = (line.runs || []).filter((r) => r.chars?.length > 0);
+      if (runs.length === 0) continue;
+
+      const charBoxes = [];
+      let lineText = "";
+      let cursorX = Number(line.x) || 0;
+      for (const run of runs) {
+        const fs = Math.max(1, Number(run.fontSize) || 20);
+        for (const ce of run.chars) {
+          const cw = Number(ce.width) || 0;
+          const ch = ce.ch || "";
+          const start = lineText.length;
+          lineText += ch;
+          charBoxes.push({ start, end: lineText.length, x0: cursorX, x1: cursorX + cw, fs });
+          cursorX += cw;
+        }
+      }
+      if (!lineText.includes("http://") && !lineText.includes("https://")) continue;
+
+      urlRe.lastIndex = 0;
+      let m;
+      while ((m = urlRe.exec(lineText)) !== null) {
+        const rawUrl = m[0].replace(/[.,;:!?]+$/, "");
+        if (!rawUrl || rawUrl === "http://" || rawUrl === "https://") continue;
+        const matchStart = m.index;
+        const matchEnd = matchStart + rawUrl.length;
+        const matchedChars = charBoxes.filter(
+          (cb) => cb.end > matchStart && cb.start < matchEnd,
+        );
+        if (matchedChars.length === 0) continue;
+
+        const baseOriginX = Number(line.x) || 0;
+        const dx0 = (matchedChars[0].x0 - baseOriginX) * scaleX;
+        const dx1 = (matchedChars[matchedChars.length - 1].x1 - baseOriginX) * scaleX;
+        const maxFsPt = Math.max(...matchedChars.map((cb) => cb.fs)) * scaleY;
+        const dyBottom = -maxFsPt * 0.2;
+        const dyTop = maxFsPt * 0.85;
+        const originX = baseOriginX * scaleX;
+        const originY = hPt - (Number(line.y) || 0) * scaleY;
+        const angleDeg = Number(line.angle) || 0;
+
+        let rect;
+        if (Math.abs(angleDeg) > 1e-9) {
+          const theta = (angleDeg * Math.PI) / 180;
+          const cos = Math.cos(theta);
+          const sin = Math.sin(theta);
+          const corners = [
+            [dx0, dyBottom],
+            [dx1, dyBottom],
+            [dx1, dyTop],
+            [dx0, dyTop],
+          ].map(([lx, ly]) => [originX + lx * cos - ly * sin, originY + lx * sin + ly * cos]);
+          const xs = corners.map((c) => c[0]);
+          const ys = corners.map((c) => c[1]);
+          rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+        } else {
+          rect = [originX + dx0, originY + dyBottom, originX + dx1, originY + dyTop];
+        }
+
+        const uri = normalizeLinkUri(rawUrl);
+        links.push({
+          rect: rect.map((v) => fmt(v)),
+          uri: escapePdfString(uri),
+        });
+      }
+    }
+    return links;
+  }
+
+  function buildPageTextStream(page, wPt, hPt, keyToEntry, sepCid = 0) {
     const textLines = page.textLines || [];
     if (textLines.length === 0 || keyToEntry.size === 0) return "";
 
@@ -200,12 +304,15 @@
     const scaleY = hPt / sceneH;
     const fmt = (n) => Number(n).toFixed(2).replace(/\.00$/, "");
 
-    const ops = ["BT", "3 Tr"];
-    let activeFs = -1;
+    const ops = [];
 
     for (const line of textLines) {
       const runs = (line.runs || []).filter((r) => r.chars?.length > 0);
       if (runs.length === 0) continue;
+
+      // 行ごとに独立した BT..ET ブロックとし、別テキストボックス同士の誤連結を防ぐ
+      ops.push("BT", "3 Tr");
+      let activeFs = -1;
 
       const lineX = (Number(line.x) || 0) * scaleX;
       const lineY = hPt - (Number(line.y) || 0) * scaleY;
@@ -225,6 +332,7 @@
 
       let pdfCursorX = Number(line.x) || 0;
       let actualCursorX = pdfCursorX;
+      let lastChar = "";
 
       for (const run of runs) {
         const fs = Math.max(1, Number(run.fontSize) || 20);
@@ -246,6 +354,7 @@
         for (const ce of run.chars) {
           const entry = keyToEntry.get(`${run.isMono ? 1 : 0}\0${ce.ch}`);
           if (!entry) continue;
+          lastChar = ce.ch;
           hexBuf += formatHex4(entry.cid);
 
           const advScene = (entry.unitWidth / 1000) * fs;
@@ -266,10 +375,14 @@
           ops.push(`[${tjParts.join("")}] TJ`);
         }
       }
+
+      if (sepCid > 0 && lastChar && !/\s/.test(lastChar)) {
+        ops.push(`[<${formatHex4(sepCid)}>] TJ`);
+      }
+      ops.push("ET");
     }
 
-    ops.push("ET");
-    return `${ops.join("\n")}\n`;
+    return ops.length > 0 ? `${ops.join("\n")}\n` : "";
   }
 
   /**
@@ -311,7 +424,7 @@
         pushAscii(`${objId} 0 obj\n`);
       };
 
-      const { keyToEntry, entries } = buildFontRegistry(pages);
+      const { keyToEntry, entries, sepCid } = buildFontRegistry(pages);
       const hasTextLayer = entries.length > 0;
 
       pushAscii("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
@@ -319,11 +432,20 @@
       // 1: Catalog, 2: Pages
       const objectsPerPage = 3; // Page + Content + Image
       const firstPageId = 3;
-      const fontBaseId = firstPageId + pages.length * objectsPerPage;
+      const annotBaseId = firstPageId + pages.length * objectsPerPage;
       const pageObjIds = [];
+      const pageAnnotations = [];
+      let totalAnnots = 0;
       for (let i = 0; i < pages.length; i++) {
         pageObjIds.push(firstPageId + i * objectsPerPage);
+        const page = pages[i];
+        const wPtNum = page.pageWidthPt || page.pixelWidth * 0.5;
+        const hPtNum = page.pageHeightPt || page.pixelHeight * 0.5;
+        const links = extractPageLinkAnnotations(page, wPtNum, hPtNum);
+        const annots = links.map((link) => ({ id: annotBaseId + totalAnnots++, ...link }));
+        pageAnnotations.push(annots);
       }
+      const fontBaseId = annotBaseId + totalAnnots;
 
       startObj(1);
       pushAscii("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
@@ -339,6 +461,10 @@
         const pageId = pageObjIds[i];
         const contentId = pageId + 1;
         const imageId = pageId + 2;
+        const annots = pageAnnotations[i];
+        const annotsEntry = annots.length > 0
+          ? ` /Annots [${annots.map((a) => `${a.id} 0 R`).join(" ")}]`
+          : "";
 
         const wPtNum = page.pageWidthPt || page.pixelWidth * 0.5;
         const hPtNum = page.pageHeightPt || page.pixelHeight * 0.5;
@@ -349,11 +475,11 @@
         pushAscii(
           `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wPt} ${hPt}] ` +
             `/Resources << /XObject << /Im0 ${imageId} 0 R >>${fontResource} >> ` +
-            `/Contents ${contentId} 0 R >>\nendobj\n`,
+            `/Contents ${contentId} 0 R${annotsEntry} >>\nendobj\n`,
         );
 
         const textStream = hasTextLayer
-          ? buildPageTextStream(page, wPtNum, hPtNum, keyToEntry)
+          ? buildPageTextStream(page, wPtNum, hPtNum, keyToEntry, sepCid)
           : "";
         const contentStream = `q\n${wPt} 0 0 ${hPt} 0 0 cm\n/Im0 Do\nQ\n${textStream}`;
         startObj(contentId);
@@ -369,6 +495,16 @@
         );
         pushBytes(page.jpegBytes);
         pushAscii("\nendstream\nendobj\n");
+      }
+
+      for (const annots of pageAnnotations) {
+        for (const a of annots) {
+          startObj(a.id);
+          pushAscii(
+            `<< /Type /Annot /Subtype /Link /Rect [${a.rect.join(" ")}] ` +
+              `/Border [0 0 0] /A << /S /URI /URI (${a.uri}) >> >>\nendobj\n`,
+          );
+        }
       }
 
       let nextObjId = fontBaseId;
