@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Keynote Differential Report</title>
+    <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f6f9;
+      --surface: #ffffff;
+      --surface-muted: #f8fafc;
+      --border: #d8e0ea;
+      --text: #15202b;
+      --text-muted: #536471;
+      --accent: #0f62fe;
+      --ok: #137333;
+      --ok-bg: #e6f4ea;
+      --warn: #b06000;
+      --warn-bg: #fef7e0;
+      --fail: #c5221f;
+      --fail-bg: #fce8e6;
+      --overlay-opacity: 0.5;
+      --radius: 10px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1419;
+        --surface: #17202a;
+        --surface-muted: #1e2936;
+        --border: #2c3a4b;
+        --text: #e7edf3;
+        --text-muted: #8b9bb0;
+        --accent: #5294ff;
+        --ok: #81c995;
+        --ok-bg: rgba(19, 115, 51, 0.24);
+        --warn: #fdd663;
+        --warn-bg: rgba(176, 96, 0, 0.24);
+        --fail: #f28b82;
+        --fail-bg: rgba(197, 34, 31, 0.24);
+        --shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+      }
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: clamp(12px, 2vw, 24px);
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    header.report-header,
+    section.controls-bar,
+    section.diagnostics-panel,
+    article.page-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+    }
+
+    header.report-header {
+      padding: 16px 20px;
+      margin-bottom: 16px;
+      display: grid;
+      gap: 14px;
+    }
+
+    header.report-header > section.header-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+    }
+
+    header.report-header h1 {
+      margin: 0;
+      font-size: clamp(1.15rem, 2vw, 1.5rem);
+      font-weight: 700;
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    [data-status="pass"] {
+      color: var(--ok);
+      background: var(--ok-bg);
+    }
+
+    [data-status="fail"] {
+      color: var(--fail);
+      background: var(--fail-bg);
+    }
+
+    [data-severity="ok"] .severity-badge {
+      color: var(--ok);
+      background: var(--ok-bg);
+    }
+
+    [data-severity="warn"] .severity-badge {
+      color: var(--warn);
+      background: var(--warn-bg);
+    }
+
+    [data-severity="fail"] .severity-badge {
+      color: var(--fail);
+      background: var(--fail-bg);
+    }
+
+    .meta-subtitle {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.85rem;
+      word-break: break-all;
+    }
+
+    dl.summary-metrics {
+      margin: 0;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+    }
+
+    dl.summary-metrics > section {
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: grid;
+      gap: 2px;
+    }
+
+    dl.summary-metrics dt {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+
+    dl.summary-metrics dd {
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    section.diagnostics-panel {
+      padding: 14px 18px;
+      margin-bottom: 16px;
+      display: grid;
+      gap: 10px;
+    }
+
+    section.diagnostics-panel[data-empty="true"] {
+      display: none;
+    }
+
+    section.diagnostics-panel h2 {
+      margin: 0;
+      font-size: 0.95rem;
+      color: var(--fail);
+    }
+
+    section.diagnostics-panel ul {
+      margin: 0;
+      padding-left: 20px;
+      display: grid;
+      gap: 4px;
+      font-size: 0.88rem;
+    }
+
+    section.controls-bar {
+      padding: 12px 16px;
+      margin-bottom: 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 16px;
+    }
+
+    section.controls-bar label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.88rem;
+      font-weight: 600;
+    }
+
+    section.controls-bar select,
+    section.controls-bar button {
+      font: inherit;
+      font-size: 0.86rem;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text);
+    }
+
+    section.controls-bar label.overlay-control {
+      display: none;
+    }
+
+    body[data-view="overlay"] section.controls-bar label.overlay-control {
+      display: inline-flex;
+    }
+
+    main.pages-container {
+      display: grid;
+      gap: 18px;
+    }
+
+    article.page-card {
+      padding: 16px;
+      display: grid;
+      gap: 14px;
+    }
+
+    article.page-card[data-hidden="true"] {
+      display: none;
+    }
+
+    article.page-card[data-severity="fail"] {
+      border-color: var(--fail);
+    }
+
+    article.page-card[data-severity="warn"] {
+      border-color: var(--warn);
+    }
+
+    article.page-card > header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+
+    article.page-card > header h2 {
+      margin: 0;
+      font-size: 1.05rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    article.page-card > header p.page-metrics {
+      margin: 0;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    section.visual-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      align-items: start;
+    }
+
+    main[data-view="diff"] section.visual-grid {
+      grid-template-columns: minmax(0, 980px);
+    }
+
+    main[data-view="diff"] figure.figure-oracle,
+    main[data-view="diff"] figure.figure-actual {
+      display: none;
+    }
+
+    main[data-view="overlay"] section.visual-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    main[data-view="overlay"] figure.figure-oracle,
+    main[data-view="overlay"] figure.figure-actual {
+      grid-column: 1;
+      grid-row: 1;
+    }
+
+    main[data-view="overlay"] figure.figure-actual {
+      opacity: var(--overlay-opacity, 0.5);
+    }
+
+    main[data-view="overlay"] figure.figure-actual > figcaption {
+      text-align: right;
+    }
+
+    main[data-view="overlay"] figure.figure-diff {
+      grid-column: 2;
+      grid-row: 1;
+    }
+
+    @media (max-width: 960px) {
+      section.visual-grid,
+      main[data-view="overlay"] section.visual-grid {
+        grid-template-columns: 1fr;
+      }
+
+      main[data-view="overlay"] figure.figure-diff {
+        grid-column: 1;
+        grid-row: 2;
+      }
+    }
+
+    section.visual-grid figure {
+      margin: 0;
+      display: grid;
+      gap: 6px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+    }
+
+    section.visual-grid figure[data-missing="true"] img {
+      display: none;
+    }
+
+    section.visual-grid figcaption {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    section.visual-grid img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 4px;
+      background: #ffffff;
+      border: 1px solid var(--border);
+    }
+
+    details.page-details {
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+    }
+
+    details.page-details summary {
+      cursor: pointer;
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--accent);
+    }
+
+    section.detail-columns {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+
+    section.detail-box {
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: grid;
+      gap: 6px;
+      align-content: start;
+    }
+
+    section.detail-box h3 {
+      margin: 0;
+      font-size: 0.85rem;
+    }
+
+    section.detail-box ul {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 0.8rem;
+      display: grid;
+      gap: 4px;
+      word-break: break-all;
+    }
+
+    section.detail-box pre {
+      margin: 0;
+      max-height: 180px;
+      overflow: auto;
+      font-size: 0.76rem;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    p.empty-note {
+      margin: 0;
+      font-size: 0.86rem;
+      color: var(--text-muted);
+    }
+
+    p.empty-note[data-hidden="true"] {
+      display: none;
+    }
+    </style>
+  </head>
+  <body data-view="side-by-side">
+    <header class="report-header">
+      <section class="header-top">
+        <h1 class="deck-title">Keynote Differential Report</h1>
+        <span class="status-badge deck-status" data-status="pass">PASS</span>
+      </section>
+      <p class="meta-subtitle deck-meta"></p>
+      <dl class="summary-metrics">
+        <section>
+          <dt>ページ数 (Oracle / Actual)</dt>
+          <dd class="metric-pages">-</dd>
+        </section>
+        <section>
+          <dt>平均画素差分率</dt>
+          <dd class="metric-avg-diff">-</dd>
+        </section>
+        <section>
+          <dt>最大画素差分率</dt>
+          <dd class="metric-max-diff">-</dd>
+        </section>
+        <section>
+          <dt>最小 SSIM / 平均 SSIM</dt>
+          <dd class="metric-ssim">-</dd>
+        </section>
+        <section>
+          <dt>リンク不一致 / 過連結</dt>
+          <dd class="metric-links">-</dd>
+        </section>
+        <section>
+          <dt>ブラウザ Error (console / page)</dt>
+          <dd class="metric-browser">-</dd>
+        </section>
+      </dl>
+    </header>
+
+    <section class="diagnostics-panel" data-empty="true">
+      <h2>検出された問題・ブラウザエラー</h2>
+      <ul class="diagnostics-list"></ul>
+    </section>
+
+    <section class="controls-bar" aria-label="表示操作">
+      <label>
+      並び順
+      <select class="sort-select">
+        <option value="worst">問題・差分が大きい順</option>
+        <option value="page">スライド番号順</option>
+        <option value="ssim">SSIM が低い順</option>
+      </select>
+    </label>
+      <label>
+      絞り込み
+      <select class="filter-select">
+        <option value="all">すべて表示</option>
+        <option value="issues">問題ありのみ (WARN / FAIL)</option>
+        <option value="fail">FAIL のみ</option>
+        <option value="links">リンク問題ありのみ</option>
+      </select>
+    </label>
+      <label>
+      比較モード
+      <select class="view-select">
+        <option value="side-by-side">3枚並置 (Oracle / Actual / Diff)</option>
+        <option value="overlay">透過オーバーレイ + Diff</option>
+        <option value="diff">Diff ヒートマップ拡大</option>
+      </select>
+    </label>
+      <label class="overlay-control">
+      Actual 透過率
+      <input class="overlay-range" type="range" min="0" max="100" value="50">
+      <output class="overlay-output">50%</output>
+    </label>
+    </section>
+
+    <p class="empty-note" data-hidden="true">現在のフィルタ条件に一致するページはありません。</p>
+
+    <main class="pages-container" data-view="side-by-side"></main>
+
+    <template class="error-item-template">
+      <li></li>
+    </template>
+
+    <template class="link-item-template">
+      <li></li>
+    </template>
+
+    <template class="page-card-template">
+      <article class="page-card" data-severity="ok" data-hidden="false">
+        <header>
+          <h2>
+            <span class="page-label"></span>
+            <span class="status-badge severity-badge"></span>
+          </h2>
+          <p class="page-metrics"></p>
+        </header>
+        <section class="visual-grid">
+          <figure class="figure-oracle" data-missing="false">
+            <figcaption>Keynote 純正 (Oracle)</figcaption>
+            <img alt="Keynote 純正レンダリング画像" loading="lazy">
+          </figure>
+          <figure class="figure-actual" data-missing="false">
+            <figcaption>key2pdf 変換 (Actual)</figcaption>
+            <img alt="key2pdf レンダリング画像" loading="lazy">
+          </figure>
+          <figure class="figure-diff" data-missing="false">
+            <figcaption>差分ヒートマップ (Diff)</figcaption>
+            <img alt="差分ヒートマップ画像" loading="lazy">
+          </figure>
+        </section>
+        <details class="page-details">
+          <summary>リンク・テキスト抽出詳細</summary>
+          <section class="detail-columns">
+            <section class="detail-box">
+              <h3>リンク / URL 比較</h3>
+              <ul class="link-summary-list"></ul>
+            </section>
+            <section class="detail-box">
+              <h3>Oracle 抽出テキスト</h3>
+              <pre class="oracle-text-preview"></pre>
+            </section>
+            <section class="detail-box">
+              <h3>key2pdf 抽出テキスト</h3>
+              <pre class="actual-text-preview"></pre>
+            </section>
+          </section>
+        </details>
+      </article>
+    </template>
+
+    <script type="application/json" class="report-data">
+    "__REPORT_JSON__"
+    </script>
+    <script>
+    class DiffReportViewer {
+      constructor() {
+        const dataEl = document.querySelector("script.report-data");
+        this.report = JSON.parse(dataEl ? dataEl.textContent || "{}" : "{}");
+        this.container = document.querySelector("main.pages-container");
+        this.sortSelect = document.querySelector("select.sort-select");
+        this.filterSelect = document.querySelector("select.filter-select");
+        this.viewSelect = document.querySelector("select.view-select");
+        this.overlayRange = document.querySelector("input.overlay-range");
+        this.overlayOutput = document.querySelector("output.overlay-output");
+        this.emptyNote = document.querySelector("p.empty-note");
+        this.pageTemplate = document.querySelector("template.page-card-template");
+        this.linkTemplate = document.querySelector("template.link-item-template");
+        this.errorTemplate = document.querySelector("template.error-item-template");
+        this.cards = [];
+      }
+
+      init() {
+        this.renderHeader();
+        this.renderDiagnostics();
+        this.renderPages();
+        this.bindEvents();
+        this.applyControls();
+      }
+
+      renderHeader() {
+        const r = this.report;
+        const titleEl = document.querySelector("h1.deck-title");
+        if (titleEl) titleEl.textContent = `Keynote Differential Report — ${r.inputName || "Unknown"}`;
+
+        const statusEl = document.querySelector("span.deck-status");
+        if (statusEl) {
+          statusEl.textContent = r.passed ? "PASS" : "FAIL";
+          statusEl.dataset.status = r.passed ? "pass" : "fail";
+        }
+
+        const metaEl = document.querySelector("p.deck-meta");
+        if (metaEl) {
+          metaEl.textContent = `Source: ${r.inputPath || "-"} | Width: ${
+            r.widthPx || "-"
+          }px | Generated: ${r.generatedAt || "-"}`;
+        }
+
+        this.setText(".metric-pages", `${r.oraclePageCount ?? 0} / ${r.actualPageCount ?? 0}`);
+        this.setText(".metric-avg-diff", `${((r.avgDiffPixelRatio || 0) * 100).toFixed(2)}%`);
+        this.setText(".metric-max-diff", `${((r.maxDiffPixelRatio || 0) * 100).toFixed(2)}%`);
+        this.setText(
+          ".metric-ssim",
+          `${Number(r.minSsim ?? 1).toFixed(4)} / ${Number(r.avgSsim ?? 1).toFixed(4)}`,
+        );
+        this.setText(
+          ".metric-links",
+          `${r.linkMismatchPages ?? 0} pages / ${r.overConcatenatedCount ?? 0} concat`,
+        );
+        this.setText(
+          ".metric-browser",
+          `${(r.consoleErrors || []).length} / ${(r.pageErrors || []).length}`,
+        );
+      }
+
+      renderDiagnostics() {
+        const panel = document.querySelector("section.diagnostics-panel");
+        const list = document.querySelector("ul.diagnostics-list");
+        if (!panel || !list || !this.errorTemplate) return;
+
+        const items = [
+          ...(this.report.failureReasons || []).map((x) => `[Failure] ${x}`),
+          ...(this.report.pageErrors || []).map((x) => `[PageError] ${x}`),
+          ...(this.report.consoleErrors || []).map((x) => `[ConsoleError] ${x}`),
+        ];
+        if (items.length === 0) {
+          panel.dataset.empty = "true";
+          return;
+        }
+        panel.dataset.empty = "false";
+        for (const text of items) {
+          const frag = this.errorTemplate.content.cloneNode(true);
+          const li = frag.querySelector("li");
+          if (li) li.textContent = text;
+          list.appendChild(frag);
+        }
+      }
+
+      renderPages() {
+        if (!this.container || !this.pageTemplate) return;
+        const pages = Array.isArray(this.report.pages) ? this.report.pages : [];
+        for (const page of pages) {
+          const frag = this.pageTemplate.content.cloneNode(true);
+          const card = frag.querySelector("article.page-card");
+          if (!card) continue;
+
+          card.dataset.severity = page.severity || "ok";
+          card.dataset.page = String(page.pageNumber);
+          card.dataset.diff = String(page.diffPixelRatio || 0);
+          card.dataset.ssim = String(page.ssim ?? 1);
+          card.dataset.linkMismatch = page.urlComparison?.hasMismatch ? "true" : "false";
+
+          const labelEl = card.querySelector(".page-label");
+          if (labelEl) labelEl.textContent = `Slide ${page.pageNumber}`;
+          const sevBadge = card.querySelector(".severity-badge");
+          if (sevBadge) sevBadge.textContent = String(page.severity || "ok").toUpperCase();
+
+          const metricsEl = card.querySelector(".page-metrics");
+          if (metricsEl) {
+            const recall = ((page.textComparison?.tokenRecall ?? 1) * 100).toFixed(1);
+            metricsEl.textContent = `Diff ${(page.diffPixelRatio * 100).toFixed(2)}% | ` +
+              `SSIM ${Number(page.ssim ?? 1).toFixed(4)} | ` +
+              `MAE ${(page.mae * 100).toFixed(2)}% | ` +
+              `TextRecall ${recall}% | ` +
+              `Size ${page.widthPx}x${page.heightPx}`;
+          }
+
+          this.bindFigure(card, "figure.figure-oracle", page.oracleImage, page.oracleMissing);
+          this.bindFigure(card, "figure.figure-actual", page.actualImage, page.actualMissing);
+          this.bindFigure(card, "figure.figure-diff", page.diffImage, !page.diffImage);
+
+          const details = card.querySelector("details.page-details");
+          if (details && page.severity !== "ok") {
+            details.open = true;
+          }
+
+          this.populateLinkList(card.querySelector("ul.link-summary-list"), page.urlComparison);
+          const oraPre = card.querySelector("pre.oracle-text-preview");
+          if (oraPre) oraPre.textContent = page.oracleText || "(テキストなし)";
+          const actPre = card.querySelector("pre.actual-text-preview");
+          if (actPre) actPre.textContent = page.actualText || "(テキストなし)";
+
+          this.cards.push({ card, page });
+          this.container.appendChild(frag);
+        }
+      }
+
+      bindFigure(card, selector, relPath, missing) {
+        const fig = card.querySelector(selector);
+        if (!fig) return;
+        const img = fig.querySelector("img");
+        if (missing || !relPath) {
+          fig.dataset.missing = "true";
+          if (img) img.removeAttribute("src");
+          return;
+        }
+        fig.dataset.missing = "false";
+        if (img) img.setAttribute("src", relPath);
+      }
+
+      populateLinkList(listEl, urlComp) {
+        if (!listEl || !this.linkTemplate) return;
+        const lines = [];
+        if (!urlComp) {
+          lines.push("リンク情報なし");
+        } else {
+          lines.push(
+            `Oracle URLs (${urlComp.oracleUrls.length}): ${urlComp.oracleUrls.join(", ") || "なし"}`,
+          );
+          lines.push(
+            `Actual Explicit /Link (${urlComp.actualExplicitUrls.length}): ${
+              urlComp.actualExplicitUrls.join(", ") || "なし"
+            }`,
+          );
+          lines.push(
+            `Actual Detected (${urlComp.actualDetectedUrls.length}): ${
+              urlComp.actualDetectedUrls.join(", ") || "なし"
+            }`,
+          );
+          if (urlComp.onlyInOracle.length > 0) {
+            lines.push(`[不足] Oracle のみ: ${urlComp.onlyInOracle.join(", ")}`);
+          }
+          if (urlComp.onlyInActual.length > 0) {
+            lines.push(`[余剰] Actual のみ: ${urlComp.onlyInActual.join(", ")}`);
+          }
+          for (const oc of urlComp.overConcatenated || []) {
+            lines.push(
+              `[過連結警告] "${oc.oracleUrl}" に "${oc.appendedSuffix}" が連結 (${oc.actualUrl})`,
+            );
+          }
+        }
+        for (const line of lines) {
+          const frag = this.linkTemplate.content.cloneNode(true);
+          const li = frag.querySelector("li");
+          if (li) li.textContent = line;
+          listEl.appendChild(frag);
+        }
+      }
+
+      bindEvents() {
+        this.sortSelect?.addEventListener("change", () => this.applyControls());
+        this.filterSelect?.addEventListener("change", () => this.applyControls());
+        this.viewSelect?.addEventListener("change", () => this.applyControls());
+        this.overlayRange?.addEventListener("input", () => {
+          const pct = Number(this.overlayRange.value || 50);
+          document.documentElement.style.setProperty("--overlay-opacity", String(pct / 100));
+          if (this.overlayOutput) this.overlayOutput.textContent = `${pct}%`;
+        });
+      }
+
+      applyControls() {
+        const viewMode = this.viewSelect?.value || "side-by-side";
+        if (this.container) this.container.dataset.view = viewMode;
+        document.body.dataset.view = viewMode;
+
+        const sortMode = this.sortSelect?.value || "worst";
+        const severityRank = { fail: 2, warn: 1, ok: 0 };
+        const sorted = [...this.cards].sort((a, b) => {
+          if (sortMode === "page") return a.page.pageNumber - b.page.pageNumber;
+          if (sortMode === "ssim") return (a.page.ssim ?? 1) - (b.page.ssim ?? 1);
+          return (
+            (b.page.urlComparison?.hasMismatch ? 1 : 0) -
+              (a.page.urlComparison?.hasMismatch ? 1 : 0) ||
+            (severityRank[b.page.severity] || 0) - (severityRank[a.page.severity] || 0) ||
+            (b.page.diffPixelRatio || 0) - (a.page.diffPixelRatio || 0) ||
+            a.page.pageNumber - b.page.pageNumber
+          );
+        });
+
+        const filterMode = this.filterSelect?.value || "all";
+        let visibleCount = 0;
+        for (const { card, page } of sorted) {
+          let show = true;
+          if (filterMode === "issues") show = page.severity !== "ok";
+          else if (filterMode === "fail") show = page.severity === "fail";
+          else if (filterMode === "links") show = Boolean(page.urlComparison?.hasMismatch);
+          card.dataset.hidden = show ? "false" : "true";
+          if (show) visibleCount += 1;
+          this.container?.appendChild(card);
+        }
+        if (this.emptyNote) {
+          this.emptyNote.dataset.hidden = visibleCount === 0 ? "false" : "true";
+        }
+      }
+
+      setText(selector, text) {
+        const el = document.querySelector(selector);
+        if (el) el.textContent = text;
+      }
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      new DiffReportViewer().init();
+    });
+    </script>
+  </body>
+</html>

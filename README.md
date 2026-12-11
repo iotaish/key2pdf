@@ -17,4 +17,5 @@
 ```sh
 deno task check   # fmt:check + lint + test
 deno task build   # dist/key2pdf.bundle.js を生成（.gitignore 対象）
+deno task diff <file.key>  # macOS ローカル専用: Keynote.app 純正 PDF との差分検収（要 Playwright Chromium）
 ```
