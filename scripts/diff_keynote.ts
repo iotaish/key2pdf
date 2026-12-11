@@ -1,13 +1,20 @@
 // scripts/diff_keynote.ts — macOS Keynote.app 純正 PDF × Playwright × Swift Differential Testing CLI
 
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import {
+  assignUniqueDeckSlugs,
+  type CorpusDeckInput,
+  type CorpusDiffReport,
+  CorpusReportBuilder,
+  type DeckDiffReport,
   DIFF_CLI_USAGE,
   type DiffCliOptions,
   DiffReportBuilder,
+  formatCorpusTerminalSummary,
   formatTerminalSummary,
   parseDiffCliArgs,
+  renderCorpusReportHtml,
   renderDiffReportHtml,
   type SwiftDiffOutput,
 } from "./diff_keynote_lib.ts";
@@ -17,6 +24,7 @@ const SCRIPTS_DIR = join(ROOT_DIR, "scripts");
 const DIST_BUNDLE_PATH = join(ROOT_DIR, "dist", "key2pdf.bundle.js");
 const SWIFT_SOURCE_PATH = join(SCRIPTS_DIR, "pdf_diff.swift");
 const REPORT_TEMPLATE_PATH = join(SCRIPTS_DIR, "diff_report_template.html");
+const CORPUS_TEMPLATE_PATH = join(SCRIPTS_DIR, "diff_corpus_template.html");
 
 const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d];
 
@@ -121,9 +129,39 @@ async function loadKeyInputData(inputPath: string): Promise<KeyInputData> {
   throw new Error(`Unsupported .key input type: ${absPath}`);
 }
 
-async function resolveInputDecks(inputs: string[]): Promise<string[]> {
+async function walkDirForKeyFiles(dirPath: string, recursive: boolean): Promise<string[]> {
+  const found: string[] = [];
+  for await (const entry of Deno.readDir(dirPath)) {
+    if (entry.name.startsWith(".")) continue;
+    const full = join(dirPath, entry.name);
+    if (/\.key$/i.test(entry.name) && (entry.isFile || entry.isDirectory)) {
+      found.push(full);
+      continue;
+    }
+    if (recursive && entry.isDirectory) {
+      found.push(...(await walkDirForKeyFiles(full, true)));
+    }
+  }
+  found.sort();
+  return found;
+}
+
+interface ResolvedInputDecks {
+  absPaths: string[];
+  hasDirectoryInput: boolean;
+  singleDirName?: string;
+}
+
+async function resolveInputDecks(
+  inputs: string[],
+  recursive: boolean,
+): Promise<ResolvedInputDecks> {
   const resolved: string[] = [];
   const seen = new Set<string>();
+  let hasDirectoryInput = false;
+  let dirCount = 0;
+  let singleDirName: string | undefined;
+
   for (const raw of inputs) {
     const abs = resolve(raw);
     const stat = await Deno.stat(abs);
@@ -135,13 +173,10 @@ async function resolveInputDecks(inputs: string[]): Promise<string[]> {
       continue;
     }
     if (stat.isDirectory) {
-      const found: string[] = [];
-      for await (const entry of Deno.readDir(abs)) {
-        if (/\.key$/i.test(entry.name)) {
-          found.push(join(abs, entry.name));
-        }
-      }
-      found.sort();
+      hasDirectoryInput = true;
+      dirCount += 1;
+      singleDirName = basename(abs);
+      const found = await walkDirForKeyFiles(abs, recursive);
       if (found.length === 0) {
         throw new Error(`No .key files found in directory: ${abs}`);
       }
@@ -153,7 +188,12 @@ async function resolveInputDecks(inputs: string[]): Promise<string[]> {
       }
     }
   }
-  return resolved;
+
+  return {
+    absPaths: resolved,
+    hasDirectoryInput,
+    singleDirName: dirCount === 1 && inputs.length === 1 ? singleDirName : undefined,
+  };
 }
 
 function isValidPdfBytes(bytes: Uint8Array): boolean {
@@ -173,7 +213,6 @@ const KEYNOTE_EXPORT_APPLESCRIPT = `on run argv
   set inFile to POSIX file (item 1 of argv)
   set outFile to POSIX file (item 2 of argv)
   tell application "Keynote"
-    set wasRunning to running
     set openedDoc to open inFile
     try
       export openedDoc to outFile as PDF with properties {export style:IndividualSlides, all stages:false, skipped slides:false, borders:false, slide numbers:false, include comments:false, PDF image quality:Best}
@@ -181,21 +220,11 @@ const KEYNOTE_EXPORT_APPLESCRIPT = `on run argv
       try
         close openedDoc saving no
       end try
-      if not wasRunning then
-        try
-          if (count of documents) is 0 then quit
-        end try
-      end if
       error errMsg number errNum
     end try
     try
       close openedDoc saving no
     end try
-    if not wasRunning then
-      try
-        if (count of documents) is 0 then quit
-      end try
-    end if
   end tell
 end run
 `;
@@ -203,10 +232,84 @@ end run
 class KeynoteOracleExporter {
   readonly cacheDir: string;
   readonly noCache: boolean;
+  readonly timeoutSec: number;
+  private checkedInitialState = false;
+  private initiallyRunning = false;
+  private openedAnyDocument = false;
 
-  constructor(cacheDir: string, noCache: boolean) {
+  constructor(cacheDir: string, noCache: boolean, timeoutSec = 90) {
     this.cacheDir = resolve(cacheDir);
     this.noCache = noCache;
+    this.timeoutSec = timeoutSec;
+  }
+
+  private async ensureInitialRunningChecked(): Promise<void> {
+    if (this.checkedInitialState) return;
+    this.checkedInitialState = true;
+    try {
+      const probe = new Deno.Command("/usr/bin/pgrep", {
+        args: ["-x", "Keynote"],
+        stdout: "null",
+        stderr: "null",
+      });
+      const res = await probe.output();
+      this.initiallyRunning = res.success;
+    } catch {
+      this.initiallyRunning = true;
+    }
+  }
+
+  private async runOsascriptWithTimeout(args: string[]): Promise<Deno.CommandOutput> {
+    const cmd = new Deno.Command("/usr/bin/osascript", {
+      args,
+      stdout: "piped",
+      stderr: "piped",
+    });
+    const child = cmd.spawn();
+    let timedOut = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore if already exited
+      }
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }, 2000);
+    }, this.timeoutSec * 1000);
+
+    try {
+      const out = await child.output();
+      if (timedOut) {
+        throw new Error(`Keynote AppleScript timed out after ${this.timeoutSec}s`);
+      }
+      return out;
+    } finally {
+      clearTimeout(timeoutId);
+      if (killTimer !== undefined) clearTimeout(killTimer);
+    }
+  }
+
+  async finish(): Promise<void> {
+    if (Deno.build.os !== "darwin") return;
+    if (!this.openedAnyDocument || this.initiallyRunning) return;
+    try {
+      const quitScript =
+        'tell application "Keynote" to if running and (count of documents) is 0 then quit';
+      await new Deno.Command("/usr/bin/osascript", {
+        args: ["-e", quitScript],
+        stdout: "null",
+        stderr: "null",
+      }).output();
+    } catch {
+      // ignore cleanup error
+    }
   }
 
   async resolveOraclePdf(
@@ -240,16 +343,19 @@ class KeynoteOracleExporter {
       }
     }
 
+    await this.ensureInitialRunningChecked();
+    this.openedAnyDocument = true;
+
     console.error(`[oracle] exporting via Keynote.app: ${input.name}`);
     const tmpDir = await Deno.makeTempDir({ prefix: "key2pdf_oracle_" });
     const tmpPdf = join(tmpDir, "oracle.pdf");
     try {
-      const cmd = new Deno.Command("/usr/bin/osascript", {
-        args: ["-e", KEYNOTE_EXPORT_APPLESCRIPT, input.absPath, tmpPdf],
-        stdout: "piped",
-        stderr: "piped",
-      });
-      const out = await cmd.output();
+      const out = await this.runOsascriptWithTimeout([
+        "-e",
+        KEYNOTE_EXPORT_APPLESCRIPT,
+        input.absPath,
+        tmpPdf,
+      ]);
       if (!out.success) {
         const stderr = new TextDecoder().decode(out.stderr).trim();
         throw new Error(
@@ -593,19 +699,109 @@ class DiffRunner {
     this.opts = opts;
   }
 
+  private async processDeck(
+    deckPath: string,
+    outDir: string,
+    oracleExporter: KeynoteOracleExporter,
+    browserRunner: PlaywrightKey2PdfRunner,
+    swiftComparator: SwiftPdfComparator,
+    templateHtml: string,
+  ): Promise<{ report: DeckDiffReport; reportHtmlPath: string; reportJsonPath: string }> {
+    const input = await loadKeyInputData(deckPath);
+    const pagesDir = join(outDir, "pages");
+    await Deno.mkdir(pagesDir, { recursive: true });
+
+    const { pdfPath: oracleSrcPdf } = await oracleExporter.resolveOraclePdf(
+      input,
+      this.opts.oraclePdf,
+    );
+    const oracleOutPdf = join(outDir, "oracle.pdf");
+    await Deno.copyFile(oracleSrcPdf, oracleOutPdf);
+
+    console.error(`[browser] converting via Key2Pdf: ${input.name}`);
+    const actualRes = await browserRunner.convert(input);
+    const actualOutPdf = join(outDir, "actual.pdf");
+    await Deno.writeFile(actualOutPdf, actualRes.pdfBytes);
+
+    console.error(`[diff] comparing PDFs at width=${this.opts.width}px ...`);
+    const rawSwiftDiff = await swiftComparator.compare(
+      oracleOutPdf,
+      actualOutPdf,
+      pagesDir,
+      this.opts.width,
+    );
+
+    const swiftDiff: SwiftDiffOutput = {
+      ...rawSwiftDiff,
+      pages: rawSwiftDiff.pages.map((p) => ({
+        ...p,
+        oracleImage: p.oracleImage ? `pages/${p.oracleImage}` : undefined,
+        actualImage: p.actualImage ? `pages/${p.actualImage}` : undefined,
+        diffImage: p.diffImage ? `pages/${p.diffImage}` : undefined,
+      })),
+    };
+
+    const report = DiffReportBuilder.build({
+      inputName: input.name,
+      inputPath: input.absPath,
+      generatedAt: new Date().toISOString(),
+      widthPx: this.opts.width,
+      swiftDiff,
+      consoleErrors: actualRes.consoleErrors,
+      pageErrors: actualRes.pageErrors,
+      maxDiffRatio: this.opts.maxDiffRatio,
+    });
+
+    const reportJsonPath = join(outDir, "report.json");
+    const reportHtmlPath = join(outDir, "index.html");
+    await Deno.writeTextFile(reportJsonPath, `${JSON.stringify(report, null, 2)}\n`);
+    await Deno.writeTextFile(reportHtmlPath, renderDiffReportHtml(templateHtml, report));
+    return { report, reportHtmlPath, reportJsonPath };
+  }
+
   async run(): Promise<number> {
-    const deckPaths = await resolveInputDecks(this.opts.inputs);
-    if (deckPaths.length === 0) {
+    const resolved = await resolveInputDecks(this.opts.inputs, this.opts.recursive);
+    if (resolved.absPaths.length === 0) {
       throw new Error("No input .key files specified");
     }
-    if (this.opts.oraclePdf && deckPaths.length > 1) {
+
+    const allSlugs = assignUniqueDeckSlugs(resolved.absPaths.map((absPath) => ({ absPath })));
+    let selectedDecks = allSlugs;
+    if (this.opts.filterPattern) {
+      const re = new RegExp(this.opts.filterPattern, "i");
+      selectedDecks = selectedDecks.filter((d) => re.test(d.displayPath));
+      if (selectedDecks.length === 0) {
+        throw new Error(`No .key files matched --filter "${this.opts.filterPattern}"`);
+      }
+    }
+    if (this.opts.limit !== undefined) {
+      selectedDecks = selectedDecks.slice(0, this.opts.limit);
+    }
+
+    if (this.opts.oraclePdf && selectedDecks.length > 1) {
       throw new Error("--oracle-pdf can only be used with a single input .key file");
     }
 
+    let baselineReport: CorpusDiffReport | DeckDiffReport | undefined;
+    if (this.opts.baselinePath) {
+      const absBaseline = resolve(this.opts.baselinePath);
+      const raw = await Deno.readTextFile(absBaseline);
+      baselineReport = JSON.parse(raw) as CorpusDiffReport | DeckDiffReport;
+    }
+
+    const isSuiteMode = resolved.hasDirectoryInput ||
+      selectedDecks.length > 1 ||
+      Boolean(this.opts.baselinePath) ||
+      Boolean(this.opts.saveBaselinePath) ||
+      this.opts.recursive;
+
     const templateHtml = await Deno.readTextFile(REPORT_TEMPLATE_PATH);
+    const corpusTemplateHtml = isSuiteMode ? await Deno.readTextFile(CORPUS_TEMPLATE_PATH) : "";
+
     const oracleExporter = new KeynoteOracleExporter(
       this.opts.cacheDir,
       this.opts.noOracleCache,
+      this.opts.timeoutSec,
     );
     const swiftComparator = new SwiftPdfComparator(this.opts.cacheDir);
     const browserRunner = new PlaywrightKey2PdfRunner({
@@ -614,83 +810,111 @@ class DiffRunner {
     });
 
     await browserRunner.prepare();
-    let anyFailed = false;
-    let lastReportHtmlPath = "";
 
     try {
-      for (const deckPath of deckPaths) {
-        const input = await loadKeyInputData(deckPath);
-        const slug = sanitizeSlug(input.name);
+      if (!isSuiteMode) {
+        const deck = selectedDecks[0];
         const outDir = this.opts.outDir
-          ? (deckPaths.length === 1
-            ? resolve(this.opts.outDir)
-            : join(resolve(this.opts.outDir), slug))
-          : join(ROOT_DIR, ".diff-report", slug);
-        const pagesDir = join(outDir, "pages");
-        await Deno.mkdir(pagesDir, { recursive: true });
-
-        const { pdfPath: oracleSrcPdf } = await oracleExporter.resolveOraclePdf(
-          input,
-          this.opts.oraclePdf,
+          ? resolve(this.opts.outDir)
+          : join(ROOT_DIR, ".diff-report", deck.slug);
+        const { report, reportHtmlPath } = await this.processDeck(
+          deck.absPath,
+          outDir,
+          oracleExporter,
+          browserRunner,
+          swiftComparator,
+          templateHtml,
         );
-        const oracleOutPdf = join(outDir, "oracle.pdf");
-        await Deno.copyFile(oracleSrcPdf, oracleOutPdf);
-
-        console.error(`[browser] converting via Key2Pdf: ${input.name}`);
-        const actualRes = await browserRunner.convert(input);
-        const actualOutPdf = join(outDir, "actual.pdf");
-        await Deno.writeFile(actualOutPdf, actualRes.pdfBytes);
-
-        console.error(`[diff] comparing PDFs at width=${this.opts.width}px ...`);
-        const rawSwiftDiff = await swiftComparator.compare(
-          oracleOutPdf,
-          actualOutPdf,
-          pagesDir,
-          this.opts.width,
-        );
-
-        const swiftDiff: SwiftDiffOutput = {
-          ...rawSwiftDiff,
-          pages: rawSwiftDiff.pages.map((p) => ({
-            ...p,
-            oracleImage: p.oracleImage ? `pages/${p.oracleImage}` : undefined,
-            actualImage: p.actualImage ? `pages/${p.actualImage}` : undefined,
-            diffImage: p.diffImage ? `pages/${p.diffImage}` : undefined,
-          })),
-        };
-
-        const report = DiffReportBuilder.build({
-          inputName: input.name,
-          inputPath: input.absPath,
-          generatedAt: new Date().toISOString(),
-          widthPx: this.opts.width,
-          swiftDiff,
-          consoleErrors: actualRes.consoleErrors,
-          pageErrors: actualRes.pageErrors,
-          maxDiffRatio: this.opts.maxDiffRatio,
-        });
-
-        const reportJsonPath = join(outDir, "report.json");
-        const reportHtmlPath = join(outDir, "index.html");
-        await Deno.writeTextFile(reportJsonPath, `${JSON.stringify(report, null, 2)}\n`);
-        await Deno.writeTextFile(reportHtmlPath, renderDiffReportHtml(templateHtml, report));
-        lastReportHtmlPath = reportHtmlPath;
-
-        if (!report.passed) anyFailed = true;
         console.log(formatTerminalSummary(report, reportHtmlPath));
+        if (this.opts.openReport && Deno.build.os === "darwin") {
+          await new Deno.Command("/usr/bin/open", { args: [reportHtmlPath] }).output();
+        }
+        return this.opts.strict && !report.passed ? 1 : 0;
       }
+
+      const suiteName = resolved.singleDirName ||
+        (selectedDecks.length === 1
+          ? selectedDecks[0].displayPath
+          : `${selectedDecks.length} decks`);
+      const suiteRoot = this.opts.outDir ? resolve(this.opts.outDir) : join(
+        ROOT_DIR,
+        ".diff-report",
+        resolved.singleDirName ? sanitizeSlug(resolved.singleDirName) : "suite",
+      );
+      await Deno.mkdir(suiteRoot, { recursive: true });
+
+      const corpusDecks: CorpusDeckInput[] = [];
+      for (const [idx, item] of selectedDecks.entries()) {
+        const deckOutDir = join(suiteRoot, "decks", item.slug);
+        const inputName = basename(item.absPath);
+        console.error(`[${idx + 1}/${selectedDecks.length}] === ${item.displayPath} ===`);
+        try {
+          const { report } = await this.processDeck(
+            item.absPath,
+            deckOutDir,
+            oracleExporter,
+            browserRunner,
+            swiftComparator,
+            templateHtml,
+          );
+          corpusDecks.push({
+            deckId: item.deckId,
+            slug: item.slug,
+            inputName,
+            inputPath: item.absPath,
+            report,
+            reportHtmlRelPath: `decks/${item.slug}/index.html`,
+            reportJsonRelPath: `decks/${item.slug}/report.json`,
+            pagesBaseRelPath: `decks/${item.slug}`,
+          });
+        } catch (err) {
+          if (this.opts.failFast) throw err;
+          const message = err instanceof Error ? err.message : String(err);
+          console.error(`[error] ${item.displayPath}: ${message}`);
+          corpusDecks.push({
+            deckId: item.deckId,
+            slug: item.slug,
+            inputName,
+            inputPath: item.absPath,
+            errorMessage: message,
+          });
+        }
+      }
+
+      const corpusReport = CorpusReportBuilder.build({
+        suiteName,
+        generatedAt: new Date().toISOString(),
+        widthPx: this.opts.width,
+        decks: corpusDecks,
+        baselineReport,
+        maxRegression: this.opts.maxRegression,
+      });
+
+      const corpusJsonText = `${JSON.stringify(corpusReport, null, 2)}\n`;
+      const corpusJsonPath = join(suiteRoot, "corpus_report.json");
+      const dashboardHtmlPath = join(suiteRoot, "index.html");
+      await Deno.writeTextFile(corpusJsonPath, corpusJsonText);
+      await Deno.writeTextFile(
+        dashboardHtmlPath,
+        renderCorpusReportHtml(corpusTemplateHtml, corpusReport),
+      );
+
+      if (this.opts.saveBaselinePath) {
+        const absSave = resolve(this.opts.saveBaselinePath);
+        await Deno.mkdir(dirname(absSave), { recursive: true });
+        await Deno.writeTextFile(absSave, corpusJsonText);
+        console.error(`[baseline] saved: ${absSave}`);
+      }
+
+      console.log(formatCorpusTerminalSummary(corpusReport, dashboardHtmlPath));
+      if (this.opts.openReport && Deno.build.os === "darwin") {
+        await new Deno.Command("/usr/bin/open", { args: [dashboardHtmlPath] }).output();
+      }
+      return this.opts.strict && !corpusReport.passed ? 1 : 0;
     } finally {
       await browserRunner.close();
+      await oracleExporter.finish();
     }
-
-    if (this.opts.openReport && lastReportHtmlPath && Deno.build.os === "darwin") {
-      await new Deno.Command("/usr/bin/open", { args: [lastReportHtmlPath] }).output();
-    }
-
-    if (this.opts.strict && anyFailed) {
-      return 1;
-    }
-    return 0;
   }
 }
 

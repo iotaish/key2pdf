@@ -1,12 +1,17 @@
 // tests/diff_keynote_test.ts — Differential Testing 純粋ロジックとレポートテンプレート規約の単体テスト
 import assert from "node:assert/strict";
 import {
+  assignUniqueDeckSlugs,
+  compareCorpusWithBaseline,
   comparePageTexts,
   compareUrlSets,
+  CorpusReportBuilder,
   DiffReportBuilder,
+  formatCorpusTerminalSummary,
   formatTerminalSummary,
   normalizeUrlForComparison,
   parseDiffCliArgs,
+  renderCorpusReportHtml,
   renderDiffReportHtml,
   type SwiftDiffOutput,
   type SwiftPageSide,
@@ -224,17 +229,15 @@ Deno.test("DiffReportBuilder & formatTerminalSummary: 指標集計・閾値判�
   assert.ok(mismatchReport.failureReasons.some((r) => r.includes("pageerror")));
 });
 
-Deno.test("renderDiffReportHtml & diff_report_template.html: 安全なJSON埋め込みとフロントエンド規約準拠を検証する", async () => {
-  const templateUrl = new URL("../scripts/diff_report_template.html", import.meta.url);
-  const templateHtml = await Deno.readTextFile(templateUrl);
-
-  // フロントエンド規約の静的チェック: div-soup 回避・#id セレクタ禁止・classList/innerHTML 禁止
+function assertTemplateConventions(templateHtml: string, requiredTemplateClass: string) {
   assert.equal(/<div[\s>]/i.test(templateHtml), false, "template should not use <div> wrappers");
-  assert.match(templateHtml, /<template\s+class="page-card-template">/);
+  assert.ok(
+    templateHtml.includes(`<template class="${requiredTemplateClass}">`),
+    `missing template.${requiredTemplateClass}`,
+  );
 
   const styleMatch = /<style>([\s\S]*?)<\/style>/i.exec(templateHtml);
   assert.ok(styleMatch, "style block should exist");
-  // CSS の { ... } プロパティ値部分を取り除き、セレクタ部に #id が無いことを検証
   const cssWithoutBlocks = styleMatch[1].replace(/\{[^{}]*\}/g, " ");
   assert.equal(
     /#[A-Za-z_-]/.test(cssWithoutBlocks),
@@ -250,6 +253,12 @@ Deno.test("renderDiffReportHtml & diff_report_template.html: 安全なJSON埋め
     false,
     "viewer script must use data-* and template cloning instead of classList/className/innerHTML",
   );
+}
+
+Deno.test("renderDiffReportHtml & diff_report_template.html: 安全なJSON埋め込みとフロントエンド規約準拠を検証する", async () => {
+  const templateUrl = new URL("../scripts/diff_report_template.html", import.meta.url);
+  const templateHtml = await Deno.readTextFile(templateUrl);
+  assertTemplateConventions(templateHtml, "page-card-template");
 
   const report = DiffReportBuilder.build({
     inputName: "xss</script>$$&.key",
@@ -263,4 +272,254 @@ Deno.test("renderDiffReportHtml & diff_report_template.html: 安全なJSON埋め
   const html = renderDiffReportHtml(templateHtml, report);
   assert.equal(html.includes("__REPORT_JSON__"), false);
   assert.equal(html.includes("xss<\\/script>$$&.key"), true);
+});
+
+Deno.test("parseDiffCliArgs: コーパス用オプション(-r/--filter/--limit/--fail-fast/--baseline等)と異常値を検証する", () => {
+  const defaults = parseDiffCliArgs(["decks/"]);
+  assert.equal(defaults.recursive, false);
+  assert.equal(defaults.failFast, false);
+  assert.equal(defaults.maxRegression, 0.01);
+  assert.equal(defaults.timeoutSec, 90);
+
+  const corpusOpts = parseDiffCliArgs([
+    "-r",
+    "--filter",
+    "web|設計",
+    "--limit=10",
+    "--fail-fast",
+    "--baseline",
+    ".diff-cache/base.json",
+    "--save-baseline=.diff-cache/out.json",
+    "--max-regression",
+    "0.02",
+    "--timeout-sec=180",
+    "share/",
+  ]);
+  assert.equal(corpusOpts.recursive, true);
+  assert.equal(corpusOpts.filterPattern, "web|設計");
+  assert.equal(corpusOpts.limit, 10);
+  assert.equal(corpusOpts.failFast, true);
+  assert.equal(corpusOpts.baselinePath, ".diff-cache/base.json");
+  assert.equal(corpusOpts.saveBaselinePath, ".diff-cache/out.json");
+  assert.equal(corpusOpts.maxRegression, 0.02);
+  assert.equal(corpusOpts.timeoutSec, 180);
+  assert.deepEqual(corpusOpts.inputs, ["share/"]);
+
+  assert.throws(() => parseDiffCliArgs(["--filter", "["]), /Invalid --filter regex/);
+  assert.throws(() => parseDiffCliArgs(["--limit", "0"]), /Invalid --limit/);
+  assert.throws(() => parseDiffCliArgs(["--max-regression", "-0.1"]), /Invalid --max-regression/);
+  assert.throws(() => parseDiffCliArgs(["--timeout-sec", "5"]), /Invalid --timeout-sec/);
+});
+
+Deno.test("assignUniqueDeckSlugs: 同名ファイルや深い階層でも衝突しない決定的スラグを割り当てる", () => {
+  const assigned = assignUniqueDeckSlugs([
+    { absPath: "/Users/test/share/2025年入学/1s/アイデアソン/1.ガイダンス.key" },
+    { absPath: "/Users/test/share/2025年入学/1s/プログラミング言語/1.ガイダンス.key" },
+    { absPath: "/Users/test/share/2026年入学/1s/プログラミング言語/1.ガイダンス.key" },
+    { absPath: "/Users/test/share/2025年入学/a_b/c.key" },
+    { absPath: "/Users/test/share/2025年入学/a/b_c.key" },
+  ]);
+
+  assert.equal(assigned.length, 5);
+  assert.equal(assigned[0].displayPath, "2025年入学/1s/アイデアソン/1.ガイダンス.key");
+  assert.equal(assigned[1].displayPath, "2025年入学/1s/プログラミング言語/1.ガイダンス.key");
+  assert.equal(assigned[2].displayPath, "2026年入学/1s/プログラミング言語/1.ガイダンス.key");
+
+  const slugs = new Set(assigned.map((a) => a.slug));
+  assert.equal(slugs.size, 5, "all slugs must be unique");
+
+  const single = assignUniqueDeckSlugs([{ absPath: "/tmp/foo/deck.key" }]);
+  assert.equal(single[0].displayPath, "deck.key");
+  assert.equal(single[0].slug, "deck");
+});
+
+Deno.test("CorpusReportBuilder & compareCorpusWithBaseline: 横断集計・回帰悪化/改善検出・エラー集計を検証する", () => {
+  const baseDeck1 = DiffReportBuilder.build({
+    inputName: "deck1.key",
+    inputPath: "/share/a/deck1.key",
+    generatedAt: "2026-12-11T10:00:00.000Z",
+    widthPx: 1280,
+    swiftDiff: {
+      oraclePageCount: 2,
+      actualPageCount: 2,
+      pages: [
+        {
+          pageNumber: 1,
+          widthPx: 1280,
+          heightPx: 720,
+          mae: 0.01,
+          rmse: 0.02,
+          diffPixelRatio: 0.02,
+          maxChannelDiff: 40,
+          ssim: 0.96,
+          oracleImage: "pages/p01_oracle.png",
+          actualImage: "pages/p01_actual.png",
+          diffImage: "pages/p01_diff.png",
+          oracleMissing: false,
+          actualMissing: false,
+          oracle: makeSide({ text: "hello" }),
+          actual: makeSide({ text: "hello" }),
+        },
+        {
+          pageNumber: 2,
+          widthPx: 1280,
+          heightPx: 720,
+          mae: 0.04,
+          rmse: 0.08,
+          diffPixelRatio: 0.1,
+          maxChannelDiff: 200,
+          ssim: 0.85,
+          oracleImage: "pages/p02_oracle.png",
+          actualImage: "pages/p02_actual.png",
+          diffImage: "pages/p02_diff.png",
+          oracleMissing: false,
+          actualMissing: false,
+          oracle: makeSide({ text: "https://example.com", detectedLinks: ["https://example.com"] }),
+          actual: makeSide({ text: "broken", detectedLinks: [] }),
+        },
+      ],
+    },
+    consoleErrors: [],
+    pageErrors: [],
+  });
+
+  const baselineCorpus = CorpusReportBuilder.build({
+    suiteName: "share",
+    generatedAt: "2026-12-11T10:00:00.000Z",
+    widthPx: 1280,
+    decks: [
+      {
+        deckId: "a/deck1.key",
+        slug: "a__deck1",
+        inputName: "deck1.key",
+        inputPath: "/share/a/deck1.key",
+        report: baseDeck1,
+        reportHtmlRelPath: "decks/a__deck1/index.html",
+        reportJsonRelPath: "decks/a__deck1/report.json",
+        pagesBaseRelPath: "decks/a__deck1",
+      },
+    ],
+  });
+
+  // 今回: P1 が悪化 (+0.05 > maxRegression=0.01)、P2 は改善 (-0.06 & リンク解消)、さらに新規デッキで実行エラー
+  const curDeck1 = DiffReportBuilder.build({
+    inputName: "deck1.key",
+    inputPath: "/share/a/deck1.key",
+    generatedAt: "2026-12-11T11:00:00.000Z",
+    widthPx: 1280,
+    swiftDiff: {
+      oraclePageCount: 2,
+      actualPageCount: 2,
+      pages: [
+        {
+          pageNumber: 1,
+          widthPx: 1280,
+          heightPx: 720,
+          mae: 0.03,
+          rmse: 0.05,
+          diffPixelRatio: 0.07,
+          maxChannelDiff: 180,
+          ssim: 0.90,
+          oracleImage: "pages/p01_oracle.png",
+          actualImage: "pages/p01_actual.png",
+          diffImage: "pages/p01_diff.png",
+          oracleMissing: false,
+          actualMissing: false,
+          oracle: makeSide({ text: "hello" }),
+          actual: makeSide({ text: "he" }),
+        },
+        {
+          pageNumber: 2,
+          widthPx: 1280,
+          heightPx: 720,
+          mae: 0.01,
+          rmse: 0.03,
+          diffPixelRatio: 0.04,
+          maxChannelDiff: 50,
+          ssim: 0.95,
+          oracleImage: "pages/p02_oracle.png",
+          actualImage: "pages/p02_actual.png",
+          diffImage: "pages/p02_diff.png",
+          oracleMissing: false,
+          actualMissing: false,
+          oracle: makeSide({ text: "https://example.com", detectedLinks: ["https://example.com"] }),
+          actual: makeSide({
+            text: "https://example.com",
+            explicitLinks: [{ url: "https://example.com" }],
+          }),
+        },
+      ],
+    },
+    consoleErrors: [],
+    pageErrors: [],
+  });
+
+  const currentCorpus = CorpusReportBuilder.build({
+    suiteName: "share",
+    generatedAt: "2026-12-11T11:00:00.000Z",
+    widthPx: 1280,
+    decks: [
+      {
+        deckId: "a/deck1.key",
+        slug: "a__deck1",
+        inputName: "deck1.key",
+        inputPath: "/share/a/deck1.key",
+        report: curDeck1,
+        reportHtmlRelPath: "decks/a__deck1/index.html",
+        reportJsonRelPath: "decks/a__deck1/report.json",
+        pagesBaseRelPath: "decks/a__deck1",
+      },
+      {
+        deckId: "b/broken.key",
+        slug: "b__broken",
+        inputName: "broken.key",
+        inputPath: "/share/b/broken.key",
+        errorMessage: "timeout",
+      },
+    ],
+    baselineReport: baselineCorpus,
+    maxRegression: 0.01,
+  });
+
+  assert.equal(currentCorpus.totalDecks, 2);
+  assert.equal(currentCorpus.succeededDecks, 1);
+  assert.equal(currentCorpus.errorDecks, 1);
+  assert.equal(currentCorpus.passed, false);
+  assert.equal(currentCorpus.lowTextRecallPages.length, 1);
+  assert.equal(
+    currentCorpus.topWorstPages[0].diffImageRelPath,
+    "decks/a__deck1/pages/p01_diff.png",
+  );
+  assert.ok(currentCorpus.baselineComparison);
+  assert.equal(currentCorpus.baselineComparison.matchedDecks, 1);
+  assert.equal(currentCorpus.baselineComparison.regressedPages.length, 1);
+  assert.equal(currentCorpus.baselineComparison.regressedPages[0].pageNumber, 1);
+  assert.equal(currentCorpus.baselineComparison.improvedPages.length, 1);
+  assert.equal(currentCorpus.baselineComparison.improvedPages[0].pageNumber, 2);
+
+  // 単一 DeckDiffReport をベースラインにした場合も突き合わせできる
+  const singleBaseCmp = compareCorpusWithBaseline(currentCorpus.decks, baseDeck1, 0.01);
+  assert.equal(singleBaseCmp.comparison.matchedDecks, 1);
+  assert.equal(singleBaseCmp.comparison.regressedPages.length, 1);
+
+  const summary = formatCorpusTerminalSummary(currentCorpus, "/tmp/suite/index.html");
+  assert.match(summary, /\[FAIL\]/);
+  assert.match(summary, /regressed=1, improved=1/);
+  assert.match(summary, /Dashboard HTML: \/tmp\/suite\/index\.html/);
+});
+
+Deno.test("renderCorpusReportHtml & diff_corpus_template.html: ダッシュボード埋め込みとフロントエンド規約準拠を検証する", async () => {
+  const templateUrl = new URL("../scripts/diff_corpus_template.html", import.meta.url);
+  const templateHtml = await Deno.readTextFile(templateUrl);
+  assertTemplateConventions(templateHtml, "deck-row-template");
+
+  const report = CorpusReportBuilder.build({
+    suiteName: "corpus</script>$$&.suite",
+    generatedAt: "2026-12-11T12:00:00.000Z",
+    widthPx: 1280,
+    decks: [],
+  });
+  const html = renderCorpusReportHtml(templateHtml, report);
+  assert.equal(html.includes("__CORPUS_REPORT_JSON__"), false);
+  assert.equal(html.includes("corpus<\\/script>$$&.suite"), true);
 });

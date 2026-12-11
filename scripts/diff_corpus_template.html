@@ -1,0 +1,936 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Keynote Corpus Differential Dashboard</title>
+    <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f6f9;
+      --surface: #ffffff;
+      --surface-muted: #f8fafc;
+      --border: #d8e0ea;
+      --text: #15202b;
+      --text-muted: #536471;
+      --accent: #0f62fe;
+      --ok: #137333;
+      --ok-bg: #e6f4ea;
+      --warn: #b06000;
+      --warn-bg: #fef7e0;
+      --fail: #c5221f;
+      --fail-bg: #fce8e6;
+      --radius: 10px;
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1419;
+        --surface: #17202a;
+        --surface-muted: #1e2936;
+        --border: #2c3a4b;
+        --text: #e7edf3;
+        --text-muted: #8b9bb0;
+        --accent: #5294ff;
+        --ok: #81c995;
+        --ok-bg: rgba(19, 115, 51, 0.24);
+        --warn: #fdd663;
+        --warn-bg: rgba(176, 96, 0, 0.24);
+        --fail: #f28b82;
+        --fail-bg: rgba(197, 34, 31, 0.24);
+        --shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+      }
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: clamp(12px, 2vw, 24px);
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    main.corpus-main {
+      display: grid;
+      gap: 18px;
+    }
+
+    header.suite-header,
+    section.panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 16px 20px;
+      display: grid;
+      gap: 12px;
+    }
+
+    section.panel[data-empty="true"] {
+      display: none;
+    }
+
+    header.suite-header > section.header-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+    }
+
+    header.suite-header h1 {
+      margin: 0;
+      font-size: clamp(1.2rem, 2.2vw, 1.55rem);
+    }
+
+    section.panel > h2 {
+      margin: 0;
+      font-size: 1.05rem;
+    }
+
+    .meta-subtitle {
+      margin: 0;
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    [data-status="pass"],
+    [data-severity="ok"] {
+      color: var(--ok);
+      background: var(--ok-bg);
+    }
+
+    [data-status="warn"],
+    [data-severity="warn"] {
+      color: var(--warn);
+      background: var(--warn-bg);
+    }
+
+    [data-status="fail"],
+    [data-status="error"],
+    [data-severity="fail"] {
+      color: var(--fail);
+      background: var(--fail-bg);
+    }
+
+    [data-trend="regressed"] {
+      color: var(--fail);
+      font-weight: 700;
+    }
+
+    [data-trend="improved"] {
+      color: var(--ok);
+      font-weight: 700;
+    }
+
+    dl.summary-metrics {
+      margin: 0;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+      gap: 10px;
+    }
+
+    dl.summary-metrics > section {
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: grid;
+      gap: 2px;
+    }
+
+    dl.summary-metrics dt {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+
+    dl.summary-metrics dd {
+      margin: 0;
+      font-size: 1.02rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    section.controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+    }
+
+    section.controls-row label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.86rem;
+      font-weight: 600;
+    }
+
+    section.controls-row input,
+    section.controls-row select {
+      font: inherit;
+      font-size: 0.85rem;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text);
+    }
+
+    section.table-scroll {
+      overflow-x: auto;
+    }
+
+    table.data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    table.data-table th,
+    table.data-table td {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+
+    table.data-table th {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      background: var(--surface-muted);
+      white-space: nowrap;
+    }
+
+    table.data-table tr[data-hidden="true"] {
+      display: none;
+    }
+
+    table.data-table a,
+    article.worst-card a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    table.data-table a:hover,
+    article.worst-card a:hover {
+      text-decoration: underline;
+    }
+
+    section.worst-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 14px;
+    }
+
+    article.worst-card {
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      display: grid;
+      gap: 10px;
+    }
+
+    article.worst-card > header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+    }
+
+    article.worst-card h3 {
+      margin: 0;
+      font-size: 0.9rem;
+      word-break: break-word;
+    }
+
+    article.worst-card p.card-meta {
+      margin: 0;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    section.thumb-pair {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    section.thumb-pair figure {
+      margin: 0;
+      display: grid;
+      gap: 4px;
+    }
+
+    section.thumb-pair figcaption {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+    }
+
+    section.thumb-pair img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+    }
+
+    section.thumb-pair figure[data-missing="true"] img {
+      display: none;
+    }
+
+    ul.plain-list {
+      margin: 0;
+      padding-left: 20px;
+      display: grid;
+      gap: 4px;
+      font-size: 0.86rem;
+    }
+
+    details.collapsible-section > summary {
+      cursor: pointer;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    p.empty-note {
+      margin: 0;
+      font-size: 0.86rem;
+      color: var(--text-muted);
+    }
+
+    p.empty-note[data-hidden="true"] {
+      display: none;
+    }
+    </style>
+  </head>
+  <body>
+    <header class="suite-header">
+      <section class="header-top">
+        <h1 class="suite-title">Keynote Corpus Differential Dashboard</h1>
+        <span class="status-badge suite-status" data-status="pass">PASS</span>
+      </section>
+      <p class="meta-subtitle suite-meta"></p>
+      <dl class="summary-metrics">
+        <section>
+          <dt>デッキ数 (Pass / Fail / Error)</dt>
+          <dd class="metric-decks">-</dd>
+        </section>
+        <section>
+          <dt>総ページ数 (Oracle / Actual)</dt>
+          <dd class="metric-pages">-</dd>
+        </section>
+        <section>
+          <dt>平均 / 最大画素差分率</dt>
+          <dd class="metric-diff">-</dd>
+        </section>
+        <section>
+          <dt>平均 / 最小 SSIM</dt>
+          <dd class="metric-ssim">-</dd>
+        </section>
+        <section>
+          <dt>リンク不一致 / 過連結</dt>
+          <dd class="metric-links">-</dd>
+        </section>
+        <section>
+          <dt>低テキスト再現 / BrowserError</dt>
+          <dd class="metric-text-browser">-</dd>
+        </section>
+        <section>
+          <dt>ベースライン比較 (悪化 / 改善)</dt>
+          <dd class="metric-baseline">-</dd>
+        </section>
+      </dl>
+    </header>
+
+    <main class="corpus-main">
+      <section class="panel diagnostics-panel" data-empty="true">
+        <h2>失敗理由・実行エラー</h2>
+        <ul class="plain-list diagnostics-list"></ul>
+      </section>
+
+      <section class="panel baseline-panel" data-empty="true">
+        <h2>ベースライン比較（悪化・改善ページ）</h2>
+        <p class="meta-subtitle baseline-meta"></p>
+        <section class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>区分</th>
+                <th>デッキ / スライド</th>
+                <th>Baseline Diff</th>
+                <th>Current Diff</th>
+                <th>差分 (pt)</th>
+                <th>SSIM</th>
+                <th>理由</th>
+              </tr>
+            </thead>
+            <tbody class="baseline-tbody"></tbody>
+          </table>
+        </section>
+      </section>
+
+      <section class="panel links-panel" data-empty="true">
+        <h2>全デッキ横断 リンク / URL 不一致一覧</h2>
+        <section class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>デッキ / スライド</th>
+                <th>Oracle のみ (不足)</th>
+                <th>Actual のみ (余剰)</th>
+                <th>過連結 (Concat)</th>
+              </tr>
+            </thead>
+            <tbody class="links-tbody"></tbody>
+          </table>
+        </section>
+      </section>
+
+      <section class="panel decks-panel">
+        <h2>デッキ別サマリ</h2>
+        <section class="controls-row">
+          <label>
+          検索
+          <input class="deck-search" type="search" placeholder="ファイル名・パスで絞り込み">
+        </label>
+          <label>
+          状態フィルタ
+          <select class="deck-filter">
+            <option value="all">すべて</option>
+            <option value="fail">不合格 / エラーのみ</option>
+            <option value="links">リンク不一致あり</option>
+            <option value="regressed">ベースライン悪化あり</option>
+          </select>
+        </label>
+          <label>
+          並び順
+          <select class="deck-sort">
+            <option value="worst">問題・最大差分が大きい順</option>
+            <option value="avg">平均差分が大きい順</option>
+            <option value="ssim">最小 SSIM が低い順</option>
+            <option value="links">リンク不一致が多い順</option>
+            <option value="name">デッキ名順</option>
+          </select>
+        </label>
+        </section>
+        <p class="empty-note decks-empty-note"
+          data-hidden="true">条件に一致するデッキはありません。</p>
+        <section class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>状態</th>
+                <th>デッキ</th>
+                <th>ページ</th>
+                <th>平均差分</th>
+                <th>最大差分</th>
+                <th>平均 / 最小 SSIM</th>
+                <th>リンク不一致</th>
+                <th>ベースライン差</th>
+              </tr>
+            </thead>
+            <tbody class="decks-tbody"></tbody>
+          </table>
+        </section>
+      </section>
+
+      <section class="panel worst-panel" data-empty="true">
+        <h2>全デッキ横断 ワースト差分ページ（上位30）</h2>
+        <section class="worst-grid"></section>
+      </section>
+
+      <section class="panel low-text-panel" data-empty="true">
+        <details class="collapsible-section">
+          <summary
+            class="low-text-summary">低テキスト再現ページ一覧 (TokenRecall &lt; 90%)</summary>
+          <section class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>デッキ / スライド</th>
+                  <th>TokenRecall</th>
+                  <th>文字数 (Oracle / Actual)</th>
+                  <th>欠落サンプル</th>
+                </tr>
+              </thead>
+              <tbody class="low-text-tbody"></tbody>
+            </table>
+          </section>
+        </details>
+      </section>
+    </main>
+
+    <template class="error-item-template">
+      <li></li>
+    </template>
+
+    <template class="deck-row-template">
+      <tr data-hidden="false">
+        <td><span class="status-badge row-status" data-status="pass"></span></td>
+        <td><a class="row-link"></a></td>
+        <td class="row-pages"></td>
+        <td class="row-avg-diff"></td>
+        <td class="row-max-diff"></td>
+        <td class="row-ssim"></td>
+        <td class="row-links"></td>
+        <td class="row-delta"></td>
+      </tr>
+    </template>
+
+    <template class="regression-row-template">
+      <tr>
+        <td><span class="reg-kind" data-trend="regressed"></span></td>
+        <td><a class="reg-link"></a></td>
+        <td class="reg-base"></td>
+        <td class="reg-cur"></td>
+        <td class="reg-delta"></td>
+        <td class="reg-ssim"></td>
+        <td class="reg-reason"></td>
+      </tr>
+    </template>
+
+    <template class="link-issue-template">
+      <tr>
+        <td><a class="li-link"></a></td>
+        <td class="li-ora"></td>
+        <td class="li-act"></td>
+        <td class="li-concat"></td>
+      </tr>
+    </template>
+
+    <template class="low-text-row-template">
+      <tr>
+        <td><a class="lt-link"></a></td>
+        <td class="lt-recall"></td>
+        <td class="lt-chars"></td>
+        <td class="lt-missing"></td>
+      </tr>
+    </template>
+
+    <template class="worst-page-template">
+      <article class="worst-card">
+        <header>
+          <h3><a class="wc-link"></a></h3>
+          <span class="status-badge wc-severity" data-severity="warn"></span>
+        </header>
+        <p class="card-meta wc-meta"></p>
+        <section class="thumb-pair">
+          <figure class="wc-fig-oracle" data-missing="false">
+            <figcaption>Oracle</figcaption>
+            <img alt="Oracle ページ画像" loading="lazy">
+          </figure>
+          <figure class="wc-fig-actual" data-missing="false">
+            <figcaption>Actual</figcaption>
+            <img alt="Actual ページ画像" loading="lazy">
+          </figure>
+          <figure class="wc-fig-diff" data-missing="false">
+            <figcaption>Diff</figcaption>
+            <img alt="Diff ヒートマップ" loading="lazy">
+          </figure>
+        </section>
+      </article>
+    </template>
+
+    <script type="application/json" class="corpus-report-data">
+    "__CORPUS_REPORT_JSON__"
+    </script>
+    <script>
+    class CorpusDashboardViewer {
+      constructor() {
+        const dataEl = document.querySelector("script.corpus-report-data");
+        this.report = JSON.parse(dataEl ? dataEl.textContent || "{}" : "{}");
+        this.deckSearch = document.querySelector("input.deck-search");
+        this.deckFilter = document.querySelector("select.deck-filter");
+        this.deckSort = document.querySelector("select.deck-sort");
+        this.decksTbody = document.querySelector("tbody.decks-tbody");
+        this.decksEmpty = document.querySelector("p.decks-empty-note");
+        this.deckRows = [];
+      }
+
+      init() {
+        this.renderHeader();
+        this.renderDiagnostics();
+        this.renderBaseline();
+        this.renderLinks();
+        this.renderDecks();
+        this.renderWorstPages();
+        this.renderLowText();
+        this.bindEvents();
+        this.applyDeckControls();
+      }
+
+      renderHeader() {
+        const r = this.report;
+        this.setText("h1.suite-title", `Keynote Corpus Dashboard — ${r.suiteName || "Suite"}`);
+        const statusEl = document.querySelector("span.suite-status");
+        if (statusEl) {
+          statusEl.textContent = r.passed ? "PASS" : "FAIL";
+          statusEl.dataset.status = r.passed ? "pass" : "fail";
+        }
+        this.setText(
+          "p.suite-meta",
+          `Width: ${r.widthPx || "-"}px | Generated: ${r.generatedAt || "-"}`,
+        );
+        this.setText(
+          ".metric-decks",
+          `${r.totalDecks ?? 0} (${r.succeededDecks ?? 0} / ${r.failedDecks ?? 0} / ${
+            r.errorDecks ?? 0
+          })`,
+        );
+        this.setText(
+          ".metric-pages",
+          `${r.totalOraclePages ?? 0} / ${r.totalActualPages ?? 0}`,
+        );
+        this.setText(
+          ".metric-diff",
+          `${((r.avgDiffPixelRatio || 0) * 100).toFixed(2)}% / ${
+            ((r.maxDiffPixelRatio || 0) * 100).toFixed(2)
+          }%`,
+        );
+        this.setText(
+          ".metric-ssim",
+          `${Number(r.avgSsim ?? 1).toFixed(4)} / ${Number(r.minSsim ?? 1).toFixed(4)}`,
+        );
+        this.setText(
+          ".metric-links",
+          `${r.totalLinkMismatchPages ?? 0} pages / ${r.totalOverConcatenatedCount ?? 0} concat`,
+        );
+        this.setText(
+          ".metric-text-browser",
+          `${(r.lowTextRecallPages || []).length} pages / ${r.totalBrowserErrors ?? 0}`,
+        );
+        const bc = r.baselineComparison;
+        this.setText(
+          ".metric-baseline",
+          bc ? `${bc.regressedPages.length} / ${bc.improvedPages.length}` : "未指定",
+        );
+      }
+
+      renderDiagnostics() {
+        const panel = document.querySelector("section.diagnostics-panel");
+        const list = document.querySelector("ul.diagnostics-list");
+        const tpl = document.querySelector("template.error-item-template");
+        if (!panel || !list || !tpl) return;
+
+        const items = [
+          ...(this.report.failureReasons || []).map((x) => `[Suite] ${x}`),
+          ...(this.report.deckErrors || []).map((e) => `[Error] ${e.deckId}: ${e.message}`),
+        ];
+        panel.dataset.empty = items.length === 0 ? "true" : "false";
+        for (const text of items) {
+          const frag = tpl.content.cloneNode(true);
+          const li = frag.querySelector("li");
+          if (li) li.textContent = text;
+          list.appendChild(frag);
+        }
+      }
+
+      renderBaseline() {
+        const panel = document.querySelector("section.baseline-panel");
+        const tbody = document.querySelector("tbody.baseline-tbody");
+        const tpl = document.querySelector("template.regression-row-template");
+        const bc = this.report.baselineComparison;
+        if (!panel || !tbody || !tpl || !bc) return;
+
+        const rows = [
+          ...(bc.regressedPages || []).map((item) => ({ kind: "悪化", trend: "regressed", item })),
+          ...(bc.improvedPages || []).map((item) => ({ kind: "改善", trend: "improved", item })),
+        ];
+        if (rows.length === 0) {
+          panel.dataset.empty = "false";
+          this.setText(
+            "p.baseline-meta",
+            `Matched decks: ${bc.matchedDecks}, New: ${bc.newDecks} — 悪化・改善ページなし (許容 ${
+              (bc.maxRegression * 100).toFixed(2)
+            }pt)`,
+          );
+          return;
+        }
+        panel.dataset.empty = "false";
+        this.setText(
+          "p.baseline-meta",
+          `Baseline: ${
+            bc.baselineGeneratedAt || "-"
+          } | Matched: ${bc.matchedDecks} | 悪化 ${bc.regressedPages.length} 件 / 改善 ${bc.improvedPages.length} 件`,
+        );
+
+        for (const entry of rows) {
+          const frag = tpl.content.cloneNode(true);
+          const kindEl = frag.querySelector(".reg-kind");
+          if (kindEl) {
+            kindEl.textContent = entry.kind;
+            kindEl.dataset.trend = entry.trend;
+          }
+          const linkEl = frag.querySelector("a.reg-link");
+          if (linkEl) {
+            linkEl.textContent = `${entry.item.deckId} (P${entry.item.pageNumber})`;
+            if (entry.item.reportHtmlRelPath) {
+              linkEl.setAttribute("href", entry.item.reportHtmlRelPath);
+            }
+          }
+          this.setIn(frag, ".reg-base", `${(entry.item.baselineDiffPixelRatio * 100).toFixed(2)}%`);
+          this.setIn(frag, ".reg-cur", `${(entry.item.currentDiffPixelRatio * 100).toFixed(2)}%`);
+          const pt = entry.item.deltaDiffPixelRatio * 100;
+          this.setIn(frag, ".reg-delta", `${pt >= 0 ? "+" : ""}${pt.toFixed(2)}pt`);
+          this.setIn(
+            frag,
+            ".reg-ssim",
+            `${entry.item.baselineSsim.toFixed(4)} -> ${entry.item.currentSsim.toFixed(4)}`,
+          );
+          this.setIn(frag, ".reg-reason", entry.item.reason);
+          tbody.appendChild(frag);
+        }
+      }
+
+      renderLinks() {
+        const panel = document.querySelector("section.links-panel");
+        const tbody = document.querySelector("tbody.links-tbody");
+        const tpl = document.querySelector("template.link-issue-template");
+        const entries = this.report.linkMismatchEntries || [];
+        if (!panel || !tbody || !tpl || entries.length === 0) return;
+        panel.dataset.empty = "false";
+
+        for (const item of entries) {
+          const frag = tpl.content.cloneNode(true);
+          const linkEl = frag.querySelector("a.li-link");
+          if (linkEl) {
+            linkEl.textContent = `${item.deckId} (P${item.pageNumber})`;
+            if (item.reportHtmlRelPath) linkEl.setAttribute("href", item.reportHtmlRelPath);
+          }
+          this.setIn(frag, ".li-ora", (item.onlyInOracle || []).join(", ") || "-");
+          this.setIn(frag, ".li-act", (item.onlyInActual || []).join(", ") || "-");
+          this.setIn(
+            frag,
+            ".li-concat",
+            (item.overConcatenated || []).map((c) => `${c.oracleUrl} + "${c.appendedSuffix}"`).join(
+              "; ",
+            ) ||
+              "-",
+          );
+          tbody.appendChild(frag);
+        }
+      }
+
+      renderDecks() {
+        const tpl = document.querySelector("template.deck-row-template");
+        if (!this.decksTbody || !tpl) return;
+        for (const deck of this.report.decks || []) {
+          const frag = tpl.content.cloneNode(true);
+          const tr = frag.querySelector("tr");
+          if (!tr) continue;
+
+          const badge = tr.querySelector("span.row-status");
+          if (badge) {
+            badge.textContent = deck.status.toUpperCase();
+            badge.dataset.status = deck.status;
+          }
+          const link = tr.querySelector("a.row-link");
+          if (link) {
+            link.textContent = deck.deckId;
+            if (deck.reportHtmlRelPath) link.setAttribute("href", deck.reportHtmlRelPath);
+          }
+
+          if (deck.status === "error") {
+            this.setIn(tr, ".row-pages", "ERROR");
+            this.setIn(tr, ".row-avg-diff", "-");
+            this.setIn(tr, ".row-max-diff", "-");
+            this.setIn(tr, ".row-ssim", "-");
+            this.setIn(tr, ".row-links", "-");
+            this.setIn(tr, ".row-delta", deck.errorMessage || "error");
+          } else {
+            this.setIn(tr, ".row-pages", `${deck.oraclePageCount} / ${deck.actualPageCount}`);
+            this.setIn(tr, ".row-avg-diff", `${(deck.avgDiffPixelRatio * 100).toFixed(2)}%`);
+            this.setIn(tr, ".row-max-diff", `${(deck.maxDiffPixelRatio * 100).toFixed(2)}%`);
+            this.setIn(tr, ".row-ssim", `${deck.avgSsim.toFixed(4)} / ${deck.minSsim.toFixed(4)}`);
+            this.setIn(
+              tr,
+              ".row-links",
+              `${deck.linkMismatchPages} (${deck.overConcatenatedCount} concat)`,
+            );
+            if (deck.baselineDelta) {
+              const d = deck.baselineDelta.deltaAvgDiffPixelRatio * 100;
+              this.setIn(
+                tr,
+                ".row-delta",
+                `${d >= 0 ? "+" : ""}${
+                  d.toFixed(2)
+                }pt (悪化${deck.baselineDelta.regressedPageCount}/改善${deck.baselineDelta.improvedPageCount})`,
+              );
+            } else {
+              this.setIn(tr, ".row-delta", "-");
+            }
+          }
+
+          this.deckRows.push({ tr, deck });
+          this.decksTbody.appendChild(frag);
+        }
+      }
+
+      renderWorstPages() {
+        const panel = document.querySelector("section.worst-panel");
+        const grid = document.querySelector("section.worst-grid");
+        const tpl = document.querySelector("template.worst-page-template");
+        const pages = this.report.topWorstPages || [];
+        if (!panel || !grid || !tpl || pages.length === 0) return;
+        panel.dataset.empty = "false";
+
+        for (const p of pages) {
+          const frag = tpl.content.cloneNode(true);
+          const link = frag.querySelector("a.wc-link");
+          if (link) {
+            link.textContent = `${p.deckId} — P${p.pageNumber}`;
+            if (p.reportHtmlRelPath) link.setAttribute("href", p.reportHtmlRelPath);
+          }
+          const sev = frag.querySelector("span.wc-severity");
+          if (sev) {
+            sev.textContent = p.severity.toUpperCase();
+            sev.dataset.severity = p.severity;
+          }
+          const deltaTxt = p.deltaDiffPixelRatio !== undefined
+            ? ` | Δ ${p.deltaDiffPixelRatio >= 0 ? "+" : ""}${
+              (p.deltaDiffPixelRatio * 100).toFixed(2)
+            }pt`
+            : "";
+          this.setIn(
+            frag,
+            ".wc-meta",
+            `Diff ${(p.diffPixelRatio * 100).toFixed(2)}% | SSIM ${p.ssim.toFixed(4)} | Recall ${
+              (p.textRecall * 100).toFixed(1)
+            }%${deltaTxt}`,
+          );
+          this.bindThumb(frag, "figure.wc-fig-oracle", p.oracleImageRelPath);
+          this.bindThumb(frag, "figure.wc-fig-actual", p.actualImageRelPath);
+          this.bindThumb(frag, "figure.wc-fig-diff", p.diffImageRelPath);
+          grid.appendChild(frag);
+        }
+      }
+
+      renderLowText() {
+        const panel = document.querySelector("section.low-text-panel");
+        const tbody = document.querySelector("tbody.low-text-tbody");
+        const tpl = document.querySelector("template.low-text-row-template");
+        const items = this.report.lowTextRecallPages || [];
+        if (!panel || !tbody || !tpl || items.length === 0) return;
+        panel.dataset.empty = "false";
+        this.setText(
+          "summary.low-text-summary",
+          `低テキスト再現ページ一覧 (TokenRecall < 90%: ${items.length} 件)`,
+        );
+
+        for (const item of items) {
+          const frag = tpl.content.cloneNode(true);
+          const link = frag.querySelector("a.lt-link");
+          if (link) {
+            link.textContent = `${item.deckId} (P${item.pageNumber})`;
+            if (item.reportHtmlRelPath) link.setAttribute("href", item.reportHtmlRelPath);
+          }
+          this.setIn(frag, ".lt-recall", `${(item.tokenRecall * 100).toFixed(1)}%`);
+          this.setIn(frag, ".lt-chars", `${item.oracleCharCount} / ${item.actualCharCount}`);
+          this.setIn(frag, ".lt-missing", (item.missingSample || []).join(", ") || "-");
+          tbody.appendChild(frag);
+        }
+      }
+
+      bindThumb(root, selector, relPath) {
+        const fig = root.querySelector(selector);
+        if (!fig) return;
+        const img = fig.querySelector("img");
+        if (!relPath) {
+          fig.dataset.missing = "true";
+          if (img) img.removeAttribute("src");
+          return;
+        }
+        fig.dataset.missing = "false";
+        if (img) img.setAttribute("src", relPath);
+      }
+
+      bindEvents() {
+        this.deckSearch?.addEventListener("input", () => this.applyDeckControls());
+        this.deckFilter?.addEventListener("change", () => this.applyDeckControls());
+        this.deckSort?.addEventListener("change", () => this.applyDeckControls());
+      }
+
+      applyDeckControls() {
+        const query = (this.deckSearch?.value || "").trim().toLowerCase();
+        const filter = this.deckFilter?.value || "all";
+        const sortMode = this.deckSort?.value || "worst";
+        const statusRank = { error: 3, fail: 2, pass: 0 };
+
+        const sorted = [...this.deckRows].sort((a, b) => {
+          const da = a.deck;
+          const db = b.deck;
+          if (sortMode === "name") return da.deckId.localeCompare(db.deckId);
+          if (sortMode === "avg") return (db.avgDiffPixelRatio || 0) - (da.avgDiffPixelRatio || 0);
+          if (sortMode === "ssim") return (da.minSsim ?? 1) - (db.minSsim ?? 1);
+          if (sortMode === "links") return (db.linkMismatchPages || 0) - (da.linkMismatchPages || 0);
+          return (
+            (statusRank[db.status] || 0) - (statusRank[da.status] || 0) ||
+            (db.maxDiffPixelRatio || 0) - (da.maxDiffPixelRatio || 0) ||
+            da.deckId.localeCompare(db.deckId)
+          );
+        });
+
+        let visible = 0;
+        for (const { tr, deck } of sorted) {
+          const matchesQuery = !query ||
+            deck.deckId.toLowerCase().includes(query) ||
+            deck.inputName.toLowerCase().includes(query);
+          let matchesFilter = true;
+          if (filter === "fail") matchesFilter = deck.status !== "pass";
+          else if (filter === "links") matchesFilter = (deck.linkMismatchPages || 0) > 0;
+          else if (filter === "regressed") {
+            matchesFilter = (deck.baselineDelta?.regressedPageCount || 0) > 0;
+          }
+          const show = matchesQuery && matchesFilter;
+          tr.dataset.hidden = show ? "false" : "true";
+          if (show) visible += 1;
+          this.decksTbody?.appendChild(tr);
+        }
+        if (this.decksEmpty) {
+          this.decksEmpty.dataset.hidden = visible === 0 ? "false" : "true";
+        }
+      }
+
+      setText(selector, text) {
+        const el = document.querySelector(selector);
+        if (el) el.textContent = text;
+      }
+
+      setIn(root, selector, text) {
+        const el = root.querySelector(selector);
+        if (el) el.textContent = text;
+      }
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      new CorpusDashboardViewer().init();
+    });
+    </script>
+  </body>
+</html>
