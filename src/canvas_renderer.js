@@ -602,8 +602,9 @@
     ctx.lineWidth = strokeWidth;
     ctx.lineCap = style.headLineEnd || style.tailLineEnd ? "butt" : "round";
     ctx.lineJoin = "round";
-    if (style.dashPattern?.length) {
-      ctx.setLineDash(style.dashPattern);
+    const connDash = resolveStrokeDash(style);
+    if (connDash) {
+      ctx.setLineDash(connDash);
     }
     if (strokePts.length >= 2) {
       ctx.beginPath();
@@ -657,6 +658,84 @@
     ctx.shadowOffsetY = 0;
   }
 
+  /**
+   * smartStroke (TSD.SmartStrokeArchive) の strokeName から決定的な
+   * かすれブラシ風 dash パターンを生成する (同名ストロークは同じパターンになる)
+   * @param {object} style
+   * @returns {number[] | null}
+   */
+  function smartStrokeDashPattern(style) {
+    const ss = style?.smartStroke;
+    if (!ss || typeof ss !== "object") return null;
+    const name = typeof ss.strokeName === "string" ? ss.strokeName : "";
+    if (!name) return null;
+    let hash = 2166136261 >>> 0;
+    for (let i = 0; i < name.length; i++) {
+      hash ^= name.charCodeAt(i);
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    const w = Math.max(1, Number(style.strokeWidth) || 1);
+    const unit = Math.max(2, w * 0.8);
+    const on = unit * (0.55 + (hash % 45) / 100); // 0.55..0.99
+    const off = unit * (0.2 + ((hash >>> 7) % 55) / 100); // 0.20..0.74
+    const seed = Number.isFinite(ss.randomSeed) ? Math.abs(Number(ss.randomSeed)) : 0;
+    const phase = seed % 7;
+    return [Number((on + phase).toFixed(3)), Number(off.toFixed(3))];
+  }
+
+  /**
+   * 実効 dash パターンを解決する。明示 dashPattern があればそれを優先し、
+   * 無ければ smartStroke のブラシ近似パターンを返す
+   * @param {object} style
+   * @returns {number[] | null}
+   */
+  function resolveStrokeDash(style) {
+    if (Array.isArray(style?.dashPattern) && style.dashPattern.some((n) => Number(n) > 0)) {
+      return style.dashPattern.filter((n) => Number(n) > 0).map(Number);
+    }
+    return smartStrokeDashPattern(style);
+  }
+
+  /**
+   * 形状の下方に垂直反転・フェード付きの反射パスを描画する
+   * (TSD.ReflectionArchive 由来の style.reflection が有効な場合のみ)
+   */
+  function drawShapeReflection(ctx, item, style, rx, ry, absW, absH) {
+    const refl = style?.reflection;
+    if (!refl || typeof refl !== "object") return;
+    const reflOpacity = Math.min(1, Math.max(0, Number(refl.opacity ?? 1)));
+    if (reflOpacity <= 0) return;
+    const slices = 3;
+    const sliceH = absH / slices;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(rx, ry + absH, absW, absH);
+    ctx.clip();
+    for (let i = 0; i < slices; i++) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rx, ry + absH + i * sliceH, absW, sliceH + 0.5);
+      ctx.clip();
+      ctx.translate(0, 2 * (ry + absH));
+      ctx.scale(1, -1);
+      ctx.globalAlpha = (Number(ctx.globalAlpha) || 1) * reflOpacity * (0.45 - 0.13 * i);
+      clearCanvasShadow(ctx);
+      traceShapePath(ctx, item.pathInfo, rx, ry, absW, absH);
+      const fillStyle = buildCanvasFillStyle(ctx, style, rx, ry, absW, absH);
+      if (fillStyle) {
+        ctx.fillStyle = fillStyle;
+        ctx.fill();
+      }
+      if (Number(style.strokeWidth) > 0 && style.strokeColor) {
+        ctx.strokeStyle = style.strokeColor;
+        ctx.lineWidth = style.strokeWidth;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   function drawBitmapWithTechnique(ctx, bitmap, fillImage, rx, ry, absW, absH) {
     if (!bitmap || absW <= 0 || absH <= 0) return;
     const tech = Number(fillImage?.technique ?? 3);
@@ -694,6 +773,19 @@
     }
   }
 
+  /**
+   * 放射グラデーションの start/end (TSD.TransformGradientArchive 由来) を
+   * 描画ボックス (rx..rx+absW, ry..ry+absH) 上の絶対座標へ写像する
+   * baseNaturalSize があれば自然サイズ座標としてスケールし、無ければ 0..1 正規化座標とみなす
+   */
+  function mapGradientPoint(pt, rx, ry, absW, absH, baseNaturalSize) {
+    const natW = Number(baseNaturalSize?.width);
+    const natH = Number(baseNaturalSize?.height);
+    const sx = Number.isFinite(natW) && natW > 0 ? absW / natW : absW;
+    const sy = Number.isFinite(natH) && natH > 0 ? absH / natH : absH;
+    return { x: rx + Number(pt.x) * sx, y: ry + Number(pt.y) * sy };
+  }
+
   function buildCanvasFillStyle(ctx, style, rx, ry, absW, absH) {
     const grad = style?.fillGradient;
     if (grad && Array.isArray(grad.stops) && grad.stops.length > 0) {
@@ -701,7 +793,25 @@
       const cy = ry + absH / 2;
       let canvasGrad = null;
       if (grad.type === "radial" && typeof ctx.createRadialGradient === "function") {
-        canvasGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(absW, absH) / 2);
+        let x0 = cx;
+        let y0 = cy;
+        let r1 = Math.max(absW, absH) / 2;
+        const s = grad.start;
+        const e = grad.end;
+        if (
+          s && e &&
+          [s.x, s.y, e.x, e.y].every((n) => Number.isFinite(n))
+        ) {
+          const p0 = mapGradientPoint(s, rx, ry, absW, absH, grad.baseNaturalSize);
+          const p1 = mapGradientPoint(e, rx, ry, absW, absH, grad.baseNaturalSize);
+          x0 = p0.x;
+          y0 = p0.y;
+          // TSD の end は外円周上の一点なので r1 は p0 との距離。
+          // Canvas2D の (x1, y1) は外円の中心を指すため、内円と同じ (x0, y0) を渡す
+          r1 = Math.hypot(p1.x - x0, p1.y - y0);
+          if (!(r1 > 0)) r1 = Math.max(absW, absH) / 2;
+        }
+        canvasGrad = ctx.createRadialGradient(x0, y0, 0, x0, y0, r1);
       } else if (typeof ctx.createLinearGradient === "function") {
         const rawAngle = Number(grad.angle || 0);
         const rad = Math.abs(rawAngle) > Math.PI * 2 + 0.01 ? (rawAngle * Math.PI) / 180 : rawAngle;
@@ -974,7 +1084,8 @@
         ctx.strokeStyle = strokeColor;
         ctx.lineWidth = strokeWidth;
         ctx.lineCap = "butt";
-        if (style.dashPattern?.length) ctx.setLineDash(style.dashPattern);
+        const lineDash = resolveStrokeDash(style);
+        if (lineDash) ctx.setLineDash(lineDash);
         if (lineLen > tailTrim + headTrim) {
           ctx.beginPath();
           ctx.moveTo(x + ux * tailTrim, y + uy * tailTrim);
@@ -1046,8 +1157,12 @@
       if (style.strokeCap) ctx.lineCap = style.strokeCap;
       if (style.strokeJoin) ctx.lineJoin = style.strokeJoin;
       if (Number.isFinite(style.miterLimit)) ctx.miterLimit = style.miterLimit;
-      if (style.dashPattern?.length) ctx.setLineDash(style.dashPattern);
+      const shapeDash = resolveStrokeDash(style);
+      if (shapeDash) ctx.setLineDash(shapeDash);
       ctx.stroke();
+    }
+    if (style.reflection && Number(style.reflection.opacity) > 0) {
+      drawShapeReflection(ctx, item, style, rx, ry, absW, absH);
     }
     ctx.restore();
   }

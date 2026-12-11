@@ -29,11 +29,15 @@ function createSpyCanvasClass() {
         scale(sx, sy) {
           ops.push({ type: "scale", sx, sy });
         },
-        translate() {},
+        translate(x, y) {
+          ops.push({ type: "translate", x, y });
+        },
         rotate(rad) {
           ops.push({ type: "rotate", rad });
         },
-        setLineDash() {},
+        setLineDash(dash) {
+          ops.push({ type: "setLineDash", dash: [...(dash || [])] });
+        },
         beginPath() {},
         closePath() {},
         moveTo(x, y) {
@@ -85,7 +89,9 @@ function createSpyCanvasClass() {
         rect(x, y, w, h) {
           ops.push({ type: "rect", x, y, w, h });
         },
-        clip() {},
+        clip() {
+          ops.push({ type: "clip" });
+        },
         fill() {
           ops.push({ type: "fill", fillStyle: ctx.fillStyle });
         },
@@ -2370,6 +2376,358 @@ Deno.test("CanvasRenderer: LineEndArchiveのelementsとendPointから矢尻形�
     const openTipMove = ops.findLast((o) => o.type === "moveTo");
     assert.ok(openTipMove && openTipMove.x < 0);
     assert.equal(ops[ops.length - 1].type, "stroke");
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("RichKeynoteExtractor: TransformGradient/SmartStroke/Reflection を実スキーマフィールド名で抽出する", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: {
+          size: { width: 1920, height: 1080 },
+          slideTree: { slides: [{ identifier: "n1" }] },
+        },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{
+        info: { type: 5 },
+        data: { drawablesZOrder: [{ identifier: "radialShape" }, { identifier: "chalkLine" }] },
+      }],
+    }],
+    ["radialShape", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 100, y: 100 }, size: { width: 200, height: 100 } },
+            },
+            style: { identifier: "radialStyle" },
+            pathsource: {
+              scalarPathSource: { type: 0, scalar: 14, naturalSize: { width: 200, height: 100 } },
+            },
+          },
+        },
+      }],
+    }],
+    ["chalkLine", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 0, y: 400 }, size: { width: 300, height: 0 } },
+            },
+            style: { identifier: "chalkStyle" },
+          },
+        },
+      }],
+    }],
+    // 2025 (TSWP.ShapeStyleArchive) の TSD 系プロパティは super.shapeProperties に載る
+    ["radialStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: {
+          super: {
+            shapeProperties: {
+              fill: {
+                gradient: {
+                  type: 1,
+                  opacity: 0.5,
+                  transformgradient: {
+                    start: { x: 25, y: 25 },
+                    end: { x: 75, y: 75 },
+                    baseNaturalSize: { width: 100, height: 100 },
+                  },
+                  stops: [
+                    { fraction: 0, color: { r: 1, g: 0, b: 0, a: 1 } },
+                    { fraction: 1, color: { r: 0, g: 0, b: 1, a: 1 } },
+                  ],
+                },
+              },
+              stroke: {
+                color: { r: 0, g: 0, b: 0, a: 1 },
+                width: 4,
+                pattern: { type: 1 },
+                smartStroke: { strokeName: "Chalk2", randomSeed: 42, patternOffsetDistance: 3.5 },
+              },
+              reflection: { opacity: 0.5 },
+            },
+          },
+        },
+      }],
+    }],
+    // 3015 (TSD.ShapeStyleArchive) は shapeProperties 直下
+    ["chalkStyle", {
+      messages: [{
+        info: { type: 3015 },
+        data: {
+          shapeProperties: {
+            stroke: {
+              color: { r: 0.2, g: 0.2, b: 0.2, a: 1 },
+              width: 6,
+              smartStroke: { strokeName: "Chalk2", randomSeed: 7 },
+            },
+          },
+        },
+      }],
+    }],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => undefined,
+          readZipBytes: () => Promise.resolve(new Uint8Array()),
+          detectMime: () => "image/png",
+          parseChart: () => undefined,
+          parseTableRows: () => [],
+        },
+      });
+    },
+  };
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
+    assert.equal(doc.scenes.length, 1);
+    const items = doc.scenes[0].items;
+
+    const radial = items.find((i) => i.id === "radialShape");
+    const g = radial.shapeStyle.fillGradient;
+    assert.equal(g.type, "radial");
+    assert.deepEqual(g.start, { x: 25, y: 25 });
+    assert.deepEqual(g.end, { x: 75, y: 75 });
+    assert.deepEqual(g.baseNaturalSize, { width: 100, height: 100 });
+    assert.equal(g.opacity, 0.5);
+    assert.equal(g.stops.length, 2);
+    assert.equal(g.stops[0].color, "rgba(255, 0, 0, 1)");
+    assert.equal(g.stops[1].fraction, 1);
+    assert.deepEqual(radial.shapeStyle.smartStroke, {
+      strokeName: "Chalk2",
+      randomSeed: 42,
+      patternOffsetDistance: 3.5,
+    });
+    assert.deepEqual(radial.shapeStyle.reflection, { opacity: 0.5, transparency: 0.5 });
+
+    const chalk = items.find((i) => i.id === "chalkLine");
+    assert.equal(chalk.shapeStyle.smartStroke.strokeName, "Chalk2");
+    assert.equal(chalk.shapeStyle.smartStroke.randomSeed, 7);
+    assert.equal(chalk.shapeStyle.smartStroke.patternOffsetDistance, null);
+    assert.equal(chalk.shapeStyle.reflection, null);
+    assert.equal(chalk.shapeStyle.dashPattern, null);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+  }
+});
+
+Deno.test("CanvasRenderer: 放射グラデーション座標写像・smartStrokeブラシdash・反射パスを検証する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [
+          {
+            // baseNaturalSize {100,100} の自然座標: (25,25)->(150,125), (75,75)->(250,175)
+            id: "radial-offset",
+            kind: "shape",
+            zIndex: 0,
+            x: 100,
+            y: 100,
+            width: 200,
+            height: 100,
+            shapeStyle: {
+              fillGradient: {
+                type: "radial",
+                opacity: 1,
+                start: { x: 25, y: 25 },
+                end: { x: 75, y: 75 },
+                baseNaturalSize: { width: 100, height: 100 },
+                stops: [
+                  { fraction: 0, color: "rgba(255, 0, 0, 1)" },
+                  { fraction: 1, color: "rgba(0, 0, 255, 1)" },
+                ],
+              },
+            },
+          },
+          {
+            // baseNaturalSize 無し → 0..1 正規化座標として解釈
+            id: "radial-normalized",
+            kind: "shape",
+            zIndex: 1,
+            x: 100,
+            y: 300,
+            width: 200,
+            height: 100,
+            shapeStyle: {
+              fillGradient: {
+                type: "radial",
+                start: { x: 0.25, y: 0.25 },
+                end: { x: 0.75, y: 0.75 },
+                stops: [{ fraction: 0, color: "rgba(0, 255, 0, 1)" }],
+              },
+            },
+          },
+          {
+            // start/end 無し → 中心フォールバック
+            id: "radial-centered",
+            kind: "shape",
+            zIndex: 2,
+            x: 100,
+            y: 500,
+            width: 200,
+            height: 100,
+            shapeStyle: {
+              fillGradient: {
+                type: "radial",
+                stops: [{ fraction: 0, color: "rgba(0, 0, 0, 1)" }],
+              },
+            },
+          },
+          {
+            id: "chalk-shape",
+            kind: "shape",
+            zIndex: 3,
+            x: 500,
+            y: 100,
+            width: 120,
+            height: 80,
+            shapeStyle: {
+              fillColor: "rgba(255, 255, 255, 1)",
+              strokeColor: "rgba(0, 0, 0, 1)",
+              strokeWidth: 4,
+              smartStroke: { strokeName: "Chalk2", randomSeed: 7 },
+            },
+          },
+          {
+            // dashPattern があれば smartStroke より優先
+            id: "dash-override",
+            kind: "shape",
+            zIndex: 4,
+            x: 500,
+            y: 300,
+            width: 120,
+            height: 80,
+            shapeStyle: {
+              fillColor: null,
+              strokeColor: "rgba(0, 0, 0, 1)",
+              strokeWidth: 4,
+              dashPattern: [6, 4],
+              smartStroke: { strokeName: "Chalk2", randomSeed: 7 },
+            },
+          },
+          {
+            // 反射あり: 形状の下に垂直反転したフェード付きパスが描かれる
+            id: "reflected",
+            kind: "shape",
+            zIndex: 5,
+            x: 500,
+            y: 500,
+            width: 120,
+            height: 80,
+            shapeStyle: {
+              fillColor: "rgba(0, 0, 255, 1)",
+              strokeColor: "rgba(0, 0, 0, 1)",
+              strokeWidth: 2,
+              reflection: { opacity: 0.5, transparency: 0.5 },
+            },
+          },
+          {
+            // 反射なし: scale(1,-1) の反射パスが発生しない
+            id: "plain",
+            kind: "shape",
+            zIndex: 6,
+            x: 500,
+            y: 700,
+            width: 120,
+            height: 80,
+            shapeStyle: { fillColor: "rgba(0, 255, 0, 1)", reflection: null },
+          },
+          {
+            // 反射無効: opacity=0 なら transparency=1 でも反射パスを描かない
+            id: "reflection-zero-opacity",
+            kind: "shape",
+            zIndex: 7,
+            x: 500,
+            y: 900,
+            width: 120,
+            height: 80,
+            shapeStyle: {
+              fillColor: "rgba(255, 0, 255, 1)",
+              reflection: { opacity: 0, transparency: 1 },
+            },
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const radialOps = ops.filter((o) => o.type === "createRadialGradient");
+    assert.equal(radialOps.length, 3);
+    // baseNaturalSize スケール: 中心 (x0,y0)=(100+25*2, 100+25*1)=(150,125)。
+    // end (75,75)->(250,175) は外円周上の一点なので r1=hypot(100,50) であり、
+    // Canvas2D の外円中心 (x1,y1) は内円中心と同じ (x0,y0) になる
+    const g0 = radialOps[0];
+    assert.equal(g0.x0, 150);
+    assert.equal(g0.y0, 125);
+    assert.equal(g0.r0, 0);
+    assert.equal(g0.x1, 150);
+    assert.equal(g0.y1, 125);
+    assert.ok(Math.abs(g0.r1 - Math.hypot(100, 50)) < 1e-9);
+    // 正規化座標フォールバックも同じ写像になる
+    const g1 = radialOps[1];
+    assert.equal(g1.x0, 150);
+    assert.equal(g1.y0, 325);
+    assert.equal(g1.x1, 150);
+    assert.equal(g1.y1, 325);
+    // 中心フォールバック: cx=200, cy=550, r1=max(200,100)/2=100
+    const g2 = radialOps[2];
+    assert.equal(g2.x0, 200);
+    assert.equal(g2.y0, 550);
+    assert.equal(g2.x1, 200);
+    assert.equal(g2.y1, 550);
+    assert.equal(g2.r1, 100);
+
+    // smartStroke: "Chalk2" + width 4 + seed 7 の決定的ブラシ dash (2回レンダリングで一致)
+    const dashOps = ops.filter((o) => o.type === "setLineDash" && o.dash.length > 0);
+    const chalkDash = dashOps.find((o) => Math.abs(o.dash[0] - 2.816) < 1e-9);
+    assert.ok(chalkDash, "Chalk2 の決定的 dash が描画されること");
+    assert.deepEqual(chalkDash.dash, [2.816, 1.152]);
+    // dashPattern [6,4] は smartStroke を上書きする
+    assert.ok(dashOps.some((o) => o.dash.length === 2 && o.dash[0] === 6 && o.dash[1] === 4));
+
+    // 反射: scale(1,-1) が3スライス分 + クリップ, 本体とは別の fill が追加される
+    const flipOps = ops.filter((o) => o.type === "scale" && o.sx === 1 && o.sy === -1);
+    assert.equal(flipOps.length, 3);
+    const clipOps = ops.filter((o) => o.type === "clip");
+    assert.ok(clipOps.length >= 4); // 反射帯1 + スライス3
+    const fillOps = ops.filter((o) => o.type === "fill");
+    // 本体7枚 (dash-override は fillColor:null でストロークのみ) + 反射3枚
+    assert.ok(fillOps.length >= 10, `fill ops: ${fillOps.length}`);
+    // 反射パスは形状直下 (y=580..660) のミラーなので translate(0, 2*(500+80)) が記録される
+    assert.ok(ops.some((o) => o.type === "translate" && o.x === 0 && o.y === 1160));
+
+    // reflection: null または opacity=0 の図形では反射パスが追加されない (flip は先ほどの3のみ)
+    assert.equal(ops.filter((o) => o.type === "scale" && o.sy === -1).length, 3);
   } finally {
     globalThis.OffscreenCanvas = originalOffscreen;
   }

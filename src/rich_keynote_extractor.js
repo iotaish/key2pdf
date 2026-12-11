@@ -102,7 +102,40 @@
   }
 
   /**
+   * TSP.Point を正規化する (実スキーマ: #1 x / #2 y の double)
+   * @param {object} pt
+   * @returns {{ x: number, y: number } | null}
+   */
+  function parsePoint(pt) {
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return null;
+    return { x: Number(pt.x), y: Number(pt.y) };
+  }
+
+  /**
+   * TSD.TransformGradientArchive を正規化する
+   * 実スキーマ: #1 start (TSP.Point) / #2 end (TSP.Point) / #3 baseNaturalSize (TSP.Size)
+   * @param {object} tg
+   * @returns {{ start: { x: number, y: number } | null, end: { x: number, y: number } | null, baseNaturalSize: { width: number, height: number } | null } | null}
+   */
+  function parseTransformGradient(tg) {
+    if (!tg || typeof tg !== "object") return null;
+    const start = parsePoint(tg.start);
+    const end = parsePoint(tg.end);
+    let baseNaturalSize = null;
+    const bns = tg.baseNaturalSize;
+    if (
+      bns && Number.isFinite(bns.width) && Number.isFinite(bns.height) &&
+      Number(bns.width) > 0 && Number(bns.height) > 0
+    ) {
+      baseNaturalSize = { width: Number(bns.width), height: Number(bns.height) };
+    }
+    if (!start && !end && !baseNaturalSize) return null;
+    return { start, end, baseNaturalSize };
+  }
+
+  /**
    * GradientArchive を正規化する
+   * 実スキーマ: #1 type / #2 stops / #3 opacity / #5 anglegradient / #6 transformgradient
    * @param {object} grad
    * @returns {object | null}
    */
@@ -115,12 +148,19 @@
       }))
       .sort((a, b) => a.fraction - b.fraction);
     if (stops.length === 0) return null;
-    return {
+    const out = {
       type: Number(grad.type || 0) === 1 ? "radial" : "linear",
       angle: Number(grad.anglegradient?.gradientangle || 0),
       opacity: Number.isFinite(grad.opacity) ? Number(grad.opacity) : 1,
       stops,
     };
+    const tg = parseTransformGradient(grad.transformgradient);
+    if (tg) {
+      if (tg.start) out.start = tg.start;
+      if (tg.end) out.end = tg.end;
+      if (tg.baseNaturalSize) out.baseNaturalSize = tg.baseNaturalSize;
+    }
+    return out;
   }
 
   /**
@@ -220,7 +260,9 @@
         strokeJoin: null,
         miterLimit: null,
         dashPattern: null,
+        smartStroke: null,
         shadow: null,
+        reflection: null,
         headLineEnd: null,
         tailLineEnd: null,
         verticalAlign: "top",
@@ -286,7 +328,32 @@
             } else if (patternType === 1) {
               resolved.dashPattern = null;
             }
+            // 実スキーマ TSD.SmartStrokeArchive: #2 stroke_name / #3 random_seed /
+            // #4 parameterValues / #5 pattern_offset_distance
+            if (sp.stroke.smartStroke && typeof sp.stroke.smartStroke === "object") {
+              const ss = sp.stroke.smartStroke;
+              resolved.smartStroke = {
+                strokeName: typeof ss.strokeName === "string" && ss.strokeName
+                  ? ss.strokeName
+                  : null,
+                randomSeed: Number.isFinite(ss.randomSeed) ? Number(ss.randomSeed) : null,
+                patternOffsetDistance: Number.isFinite(ss.patternOffsetDistance)
+                  ? Number(ss.patternOffsetDistance)
+                  : null,
+              };
+            }
           }
+        }
+        // 実スキーマ TSD.ReflectionArchive: #1 opacity (反射の不透明度)
+        if (sp.reflection && typeof sp.reflection === "object") {
+          const ro = sp.reflection;
+          const opacity = Number.isFinite(ro.opacity)
+            ? Math.min(1, Math.max(0, Number(ro.opacity)))
+            : 1;
+          resolved.reflection = {
+            opacity,
+            transparency: Number((1 - opacity).toFixed(3)),
+          };
         }
         if (sp.shadow && typeof sp.shadow === "object") {
           resolved.shadow = parseShadowArchive(sp.shadow);
