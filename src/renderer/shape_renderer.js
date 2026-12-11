@@ -9,6 +9,8 @@
     applyCanvasShadow,
     clearCanvasShadow,
     drawBoxShadowUnderlay,
+    hasActiveSmartStroke,
+    drawSmartStrokeBrush,
     resolveStrokeDash,
     applyStrokeStyle,
     clearStrokeDash,
@@ -506,6 +508,115 @@
     ctx.closePath();
   }
 
+  function sampleShapePolylines(pathInfo, rx, ry, absW, absH) {
+    if (pathInfo?.elements?.length > 0) {
+      const natW = Number(pathInfo.naturalWidth) || 0;
+      const natH = Number(pathInfo.naturalHeight) || 0;
+      const sx = natW > 0 ? absW / natW : 1;
+      const sy = natH > 0 ? absH / natH : 1;
+      const polylines = [];
+      let current = [];
+      let curPt = { x: rx, y: ry };
+      const pushCurrent = () => {
+        if (current.length >= 2) polylines.push(current);
+        current = [];
+      };
+      for (const el of pathInfo.elements) {
+        const pts = el.points || [];
+        const t = Number(el.type);
+        if (t === 1 && pts[0]) {
+          pushCurrent();
+          curPt = { x: rx + pts[0].x * sx, y: ry + pts[0].y * sy };
+          current = [curPt];
+        } else if (t === 2 && pts[0]) {
+          curPt = { x: rx + pts[0].x * sx, y: ry + pts[0].y * sy };
+          if (current.length === 0) current = [curPt];
+          else current.push(curPt);
+        } else if (t === 3 && pts.length >= 2) {
+          const p0 = curPt;
+          const c = { x: rx + pts[0].x * sx, y: ry + pts[0].y * sy };
+          const p1 = { x: rx + pts[1].x * sx, y: ry + pts[1].y * sy };
+          if (current.length === 0) current = [p0];
+          for (let i = 1; i <= 12; i++) {
+            const u = i / 12;
+            const omu = 1 - u;
+            current.push({
+              x: omu * omu * p0.x + 2 * omu * u * c.x + u * u * p1.x,
+              y: omu * omu * p0.y + 2 * omu * u * c.y + u * u * p1.y,
+            });
+          }
+          curPt = p1;
+        } else if (t === 4 && pts.length >= 3) {
+          const p0 = curPt;
+          const p1 = { x: rx + pts[0].x * sx, y: ry + pts[0].y * sy };
+          const p2 = { x: rx + pts[1].x * sx, y: ry + pts[1].y * sy };
+          const p3 = { x: rx + pts[2].x * sx, y: ry + pts[2].y * sy };
+          if (current.length === 0) current = [p0];
+          for (let i = 1; i <= 16; i++) {
+            const u = i / 16;
+            const omu = 1 - u;
+            current.push({
+              x: omu ** 3 * p0.x + 3 * omu ** 2 * u * p1.x + 3 * omu * u ** 2 * p2.x +
+                u ** 3 * p3.x,
+              y: omu ** 3 * p0.y + 3 * omu ** 2 * u * p1.y + 3 * omu * u ** 2 * p2.y +
+                u ** 3 * p3.y,
+            });
+          }
+          curPt = p3;
+        } else if (t === 5 && current.length > 0) {
+          current.push(current[0]);
+          curPt = current[0];
+          pushCurrent();
+        }
+      }
+      pushCurrent();
+      if (polylines.length > 0) return polylines;
+    }
+
+    if (pathInfo?.scalarType === 0) {
+      const natW = Number(pathInfo.naturalWidth) || absW;
+      const scale = natW > 0 ? absW / natW : 1;
+      const r = Math.max(0, Math.min((pathInfo.scalarValue || 12) * scale, absW / 2, absH / 2));
+      if (r > 0) {
+        const pts = [];
+        const corners = [
+          { cx: rx + absW - r, cy: ry + r, a0: -Math.PI / 2 },
+          { cx: rx + absW - r, cy: ry + absH - r, a0: 0 },
+          { cx: rx + r, cy: ry + absH - r, a0: Math.PI / 2 },
+          { cx: rx + r, cy: ry + r, a0: Math.PI },
+        ];
+        for (const c of corners) {
+          for (let i = 0; i <= 4; i++) {
+            const a = c.a0 + (i * Math.PI) / 8;
+            pts.push({ x: c.cx + r * Math.cos(a), y: c.cy + r * Math.sin(a) });
+          }
+        }
+        pts.push(pts[0]);
+        return [pts];
+      }
+    }
+
+    if (pathInfo?.scalarType === 1) {
+      const sides = Math.max(3, Math.round(pathInfo.scalarValue || 5));
+      const cx = rx + absW / 2;
+      const cy = ry + absH / 2;
+      const pts = [];
+      for (let i = 0; i <= sides; i++) {
+        const a = -Math.PI / 2 + ((i % sides) * 2 * Math.PI) / sides;
+        pts.push({ x: cx + (absW / 2) * Math.cos(a), y: cy + (absH / 2) * Math.sin(a) });
+      }
+      return [pts];
+    }
+
+    return [[
+      { x: rx, y: ry },
+      { x: rx + absW, y: ry },
+      { x: rx + absW, y: ry + absH },
+      { x: rx, y: ry + absH },
+      { x: rx, y: ry },
+    ]];
+  }
+
   function traceShapePath(ctx, pathInfo, rx, ry, absW, absH) {
     ctx.beginPath();
     if (pathInfo?.elements?.length > 0) {
@@ -793,13 +904,32 @@
                 ctx.lineDashOffset = Number(style.dashOffset);
               }
             }
+            const smartActive = hasActiveSmartStroke(style);
             if (lineLen > tailTrim + headTrim) {
+              const pStart = { x: x + ux * tailTrim, y: y + uy * tailTrim };
+              const pEnd = { x: x + lineW - ux * headTrim, y: y + lineH - uy * headTrim };
               ctx.beginPath();
-              ctx.moveTo(x + ux * tailTrim, y + uy * tailTrim);
-              ctx.lineTo(x + lineW - ux * headTrim, y + lineH - uy * headTrim);
-              ctx.stroke();
+              ctx.moveTo(pStart.x, pStart.y);
+              ctx.lineTo(pEnd.x, pEnd.y);
+              if (smartActive) {
+                const prevAlpha = Number.isFinite(Number(ctx.globalAlpha))
+                  ? Number(ctx.globalAlpha)
+                  : 1;
+                ctx.save();
+                ctx.globalAlpha = prevAlpha * 0.2;
+                ctx.stroke();
+                ctx.restore();
+                ctx.globalAlpha = prevAlpha;
+              } else {
+                ctx.stroke();
+              }
+              clearStrokeDash(ctx);
+              if (smartActive) {
+                drawSmartStrokeBrush(ctx, [[pStart, pEnd]], style, strokeColor);
+              }
+            } else {
+              clearStrokeDash(ctx);
             }
-            clearStrokeDash(ctx);
 
             const forwardAngle = Math.atan2(lineH, lineW);
             if (style.tailLineEnd) {
@@ -852,8 +982,26 @@
         }
         if (strokeWidth > 0 && strokeColor) {
           applyStrokeStyle(ctx, style, strokeWidth, strokeColor);
-          ctx.stroke();
-          clearStrokeDash(ctx);
+          if (hasActiveSmartStroke(style)) {
+            const prevAlpha = Number.isFinite(Number(ctx.globalAlpha))
+              ? Number(ctx.globalAlpha)
+              : 1;
+            ctx.save();
+            ctx.globalAlpha = prevAlpha * 0.2;
+            ctx.stroke();
+            ctx.restore();
+            ctx.globalAlpha = prevAlpha;
+            clearStrokeDash(ctx);
+            drawSmartStrokeBrush(
+              ctx,
+              sampleShapePolylines(item.pathInfo, rx, ry, absW, absH),
+              style,
+              strokeColor,
+            );
+          } else {
+            ctx.stroke();
+            clearStrokeDash(ctx);
+          }
         }
         if (style.reflection && Number(style.reflection.opacity) > 0) {
           drawBoxReflection(ctx, style.reflection, rx, ry, absW, absH, () => {
