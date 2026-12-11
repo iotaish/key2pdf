@@ -3601,3 +3601,204 @@ Deno.test("CanvasRenderer: tracking・baselineShift・タブストップ・palt�
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("CanvasRenderer: 表セルのリッチテキスト(複数ラン装飾・フォント解決・セル揃え)と自動折り返しを描画し透明テキスト層へ出力する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const longText = "長いテキストをセル幅に応じて自動で折り返す";
+    const richCell = {
+      plainText: "赤太字下線取消ハイライト",
+      paragraphs: [
+        {
+          align: "left",
+          lineHeight: 1.2,
+          fontSize: 20,
+          runs: [
+            {
+              text: "赤太字",
+              fontSize: 20,
+              fontName: "HiraKakuProN-W6",
+              color: "rgba(200, 0, 0, 1)",
+              bold: true,
+            },
+            { text: "下線", fontSize: 20, underline: true, underlineColor: "rgba(0, 0, 255, 1)" },
+            {
+              text: "取消",
+              fontSize: 20,
+              strikethru: true,
+              strikethruColor: "rgba(0, 150, 0, 1)",
+            },
+          ],
+        },
+        {
+          align: "right",
+          lineHeight: 1.2,
+          fontSize: 20,
+          runs: [
+            {
+              text: "ハイライト",
+              fontSize: 20,
+              italic: true,
+              backgroundColor: "rgba(255, 243, 161, 0.75)",
+            },
+          ],
+        },
+      ],
+    };
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [{
+          id: "tbl-rich",
+          kind: "table",
+          zIndex: 0,
+          x: 40,
+          y: 40,
+          width: 360,
+          height: 132,
+          rows: [["項目", "詳細"], [
+            { text: longText, align: "left", verticalAlign: "top" },
+            "赤太字下線取消ハイライト",
+          ]],
+          richCells: [[null, null], [null, richCell]],
+          columnWidths: [160, 200],
+          rowHeights: [44, 88],
+          headerRows: 1,
+          alternatingRows: true,
+          bandedFillColor: "rgba(9, 8, 7, 1)",
+          fontSize: 20,
+        }],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    // 交互行背景: ヘッダ行は #e2e8f0、奇数行は bandedFillColor
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 40 && o.y === 40 && o.fillStyle === "#e2e8f0"
+      ),
+    );
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 40 && o.y === 84 && o.w === 160 && o.h === 88 &&
+        o.fillStyle === "rgba(9, 8, 7, 1)"
+      ),
+    );
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 200 && o.y === 84 && o.w === 200 && o.h === 88 &&
+        o.fillStyle === "rgba(9, 8, 7, 1)"
+      ),
+    );
+
+    // リッチテキストセル: 左揃え段落は contentLeft (x=208) から、右揃え段落は右端揃え
+    const boldOp = ops.find((o) => o.type === "fillText" && o.text === "赤太字");
+    assert.ok(boldOp);
+    assert.ok(boldOp.font.includes("700 ") && boldOp.font.includes("Hiragino Kaku Gothic ProN"));
+    assert.equal(boldOp.fillStyle, "rgba(200, 0, 0, 1)");
+    assert.equal(boldOp.x, 208);
+    const hlOp = ops.find((o) => o.type === "fillText" && o.text === "ハイライト");
+    assert.ok(hlOp);
+    assert.ok(hlOp.font.includes("italic "));
+    assert.equal(hlOp.x, 208 + 184 - 50); // contentLeft + contentW - 行幅 (右揃え)
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "下線"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "取消"));
+    // 下線・取り消し線がそれぞれの色で stroke される
+    assert.ok(ops.some((o) => o.type === "stroke" && o.strokeStyle === "rgba(0, 0, 255, 1)"));
+    assert.ok(ops.some((o) => o.type === "stroke" && o.strokeStyle === "rgba(0, 150, 0, 1)"));
+    // ハイライト背景
+    assert.ok(
+      ops.some((o) => o.type === "fillRect" && o.fillStyle === "rgba(255, 243, 161, 0.75)"),
+    );
+
+    // 長いテキストセルは横圧縮されず複数行に自動折り返しされる (セル (1,0): x 40..200, y >= 84)
+    const wrapOps = ops.filter((o) =>
+      o.type === "fillText" && o.x >= 48 && o.x < 200 && o.y >= 84 && hasCjkTest(o.text)
+    );
+    assert.ok(wrapOps.length >= 2);
+    assert.equal(wrapOps.map((o) => o.text).join(""), longText);
+    assert.ok(new Set(wrapOps.map((o) => o.y)).size >= 2);
+
+    // 透明テキスト層: 2 ヘッダ行 + 2 折り返し行 + 2 リッチ段落 = 6 行以上の Tm
+    const pdfLatin1 = new TextDecoder("latin1").decode(res.pdfBytes);
+    assert.ok(pdfLatin1.includes("\n3 Tr\n"));
+    assert.ok(pdfLatin1.includes("<8D64>")); // 「赤」の ToUnicode
+    const tmCount = (pdfLatin1.match(/ Tm\n/g) || []).length;
+    assert.ok(tmCount >= 6, `expected >= 6 text lines, got ${tmCount}`);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+function hasCjkTest(text) {
+  return /[\u3000-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(String(text));
+}
+
+Deno.test("CanvasRenderer: alternatingRows=false では交互行背景を塗らず、true/未設定では塗る", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const baseTable = (id, x, extra = {}) => ({
+      id,
+      kind: "table",
+      zIndex: 0,
+      x,
+      y: 40,
+      width: 100,
+      height: 90,
+      rows: [["a"], ["b"], ["c"]],
+      columnWidths: [100],
+      rowHeights: [30, 30, 30],
+      fontSize: 20,
+      ...extra,
+    });
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [
+          baseTable("tbl-noband", 40, { alternatingRows: false }),
+          baseTable("tbl-band", 200, { alternatingRows: true }),
+          baseTable("tbl-default", 360),
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    // alternatingRows: false → 奇数行も白背景のまま
+    assert.ok(!ops.some((o) => o.type === "fillRect" && o.x === 40 && o.fillStyle === "#e5e7eb"));
+    assert.equal(
+      ops.filter((o) => o.type === "fillRect" && o.x === 40 && o.fillStyle === "#ffffff").length,
+      3,
+    );
+    // alternatingRows: true → 奇数行 (y=70) に既定ゼブラ色
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 200 && o.y === 70 && o.h === 30 &&
+        o.fillStyle === "#e5e7eb"
+      ),
+    );
+    // 未設定 (undefined) でも従来どおりゼブラあり
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 360 && o.y === 70 && o.h === 30 &&
+        o.fillStyle === "#e5e7eb"
+      ),
+    );
+    for (const t of ["a", "b", "c"]) {
+      assert.ok(ops.some((o) => o.type === "fillText" && o.text === t));
+    }
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});

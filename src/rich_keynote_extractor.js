@@ -1676,12 +1676,39 @@
   }
 
   /**
+   * TST.TableModelArchive.tableStyle (TSP.Reference) → TST.TableStyleArchive (6003) の
+   * tableProperties (TST.TableStylePropertiesArchive) から交互行設定を読み取る
+   * - bandedRows (field 1, optional bool): 交互行背景の有無
+   * - bandedFill (field 2, TSD.FillArchive): 交互行の塗り色
+   * tableStyle / tableProperties が存在しない場合は従来の交互行あり挙動を維持する
+   * @param {Map<string, object>} un
+   * @param {object} modelData
+   * @returns {{ alternatingRows: boolean, bandedFillColor: string | null }}
+   */
+  function extractTableBanding(un, modelData) {
+    const fallback = { alternatingRows: true, bandedFillColor: null };
+    const styleId = refId(modelData?.tableStyle);
+    if (!styleId) return fallback;
+    const styleData = (un.get(styleId)?.messages || []).find((m) => m?.info?.type === 6003)?.data;
+    const props = styleData?.tableProperties;
+    if (!props) return fallback;
+    return {
+      alternatingRows: props.bandedRows === undefined ? true : props.bandedRows === true,
+      bandedFillColor: props.bandedFill ? parseFillArchive(props.bandedFill).fillColor : null,
+    };
+  }
+
+  /**
    * TST.RichTextPayloadArchive (6218) および日付セル (l === 5) を補完する
+   * リッチテキストセル (type 9) は plainText を rows へ、段落・文字ラン構造を
+   * richCells ("row,col" キー) へ格納して返す
    * @param {Map<string, object>} un
    * @param {object} modelData
    * @param {Array<Array<string>>} rows
+   * @returns {Map<string, object>} "row,col" → extractRichText の結果
    */
   function applyDateAndRichTextTableCells(un, modelData, rows) {
+    const richCells = new Map();
     const rtTableId = refId(modelData?.baseDataStore?.richTextTable);
     const payloadByKey = new Map();
     if (rtTableId) {
@@ -1700,10 +1727,11 @@
           const coord = decodeCellId(payload.cellid);
           if (coord && rows[coord.row]?.[coord.col] !== undefined && !rows[coord.row][coord.col]) {
             rows[coord.row][coord.col] = rich.plainText;
+            richCells.set(`${coord.row},${coord.col}`, rich);
           }
         }
         if (Number.isFinite(entry?.key)) {
-          payloadByKey.set(Number(entry.key), rich.plainText);
+          payloadByKey.set(Number(entry.key), rich);
         }
       }
     }
@@ -1744,12 +1772,16 @@
           if (flags & 2) pos += 8;
           if (flags & 4) pos += 8;
           if (cellType === 9 && (flags & 8) && pos + 4 <= end - cur.off) {
-            const rtText = payloadByKey.get(cDv.getUint32(pos, true));
-            if (rtText) rows[r][cur.col] = rtText;
+            const rich = payloadByKey.get(cDv.getUint32(pos, true));
+            if (rich) {
+              rows[r][cur.col] = rich.plainText;
+              richCells.set(`${r},${cur.col}`, rich);
+            }
           }
         }
       }
     }
+    return richCells;
   }
 
   class RichKeynoteExtractor {
@@ -2069,7 +2101,8 @@
             const colCount = Math.max(0, Number(modelData?.numberOfColumns || 0));
             if (geom && rowCount > 0 && colCount > 0) {
               const rawRows = helpers.parseTableRows(un, modelData);
-              applyDateAndRichTextTableCells(un, modelData, rawRows);
+              const rawRichCells = applyDateAndRichTextTableCells(un, modelData, rawRows);
+              const banding = extractTableBanding(un, modelData);
               const colMeta = extractTableHeaderMeta(
                 un,
                 modelData?.baseDataStore?.columnHeaders,
@@ -2148,7 +2181,9 @@
                     borderColor: merged.borderColor || null,
                     color: merged.color || null,
                     fontSize: merged.fontSize || null,
+                    fontName: merged.fontName || null,
                     bold: typeof merged.bold === "boolean" ? merged.bold : undefined,
+                    italic: typeof merged.italic === "boolean" ? merged.italic : undefined,
                     align: merged.align || null,
                     verticalAlign: merged.verticalAlign || null,
                   };
@@ -2177,6 +2212,23 @@
                 })
                 .filter(Boolean);
 
+              const richCells = visibleRowIdx.map((origR) =>
+                visibleColIdx.map((origC) => {
+                  const rich = rawRichCells.get(`${origR},${origC}`);
+                  if (!rich) return null;
+                  return {
+                    plainText: rich.plainText,
+                    paragraphs: rich.paragraphs,
+                    align: rich.align,
+                    lineHeight: rich.lineHeight,
+                    lineSpacing: rich.lineSpacing,
+                    fontSize: rich.fontSize,
+                    color: rich.color,
+                  };
+                })
+              );
+              const hasRichCells = richCells.some((row) => row.some(Boolean));
+
               items.push({
                 id: drawableId,
                 kind: "table",
@@ -2187,12 +2239,14 @@
                 height: geomH || rowMeta.sizes.reduce((s, h) => s + h, 0),
                 rows,
                 cellStyles: hasAnyCustomStyle ? cellStyles : undefined,
+                richCells: hasRichCells ? richCells : undefined,
                 columnWidths: colMeta.sizes,
                 rowHeights: rowMeta.sizes,
                 merges,
                 headerRows: visibleRowIdx.filter((r) => r < hdrRows).length,
                 headerColumns: visibleColIdx.filter((c) => c < hdrCols).length,
-                alternatingRows: true,
+                alternatingRows: banding.alternatingRows,
+                bandedFillColor: banding.bandedFillColor,
                 fontSize: 28,
               });
             }

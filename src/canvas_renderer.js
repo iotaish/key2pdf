@@ -1484,60 +1484,91 @@
         const cellObj = typeof rawCell === "object" && rawCell !== null ? rawCell : null;
         const customSt = table.cellStyles?.[r]?.[c] || null;
         const isHeader = r < (table.headerRows || 0) || c < (table.headerColumns || 0);
-        const isZebra = !isHeader && r % 2 === 1;
-        ctx.fillStyle = cellObj?.fillColor || customSt?.fillColor ||
-          (isHeader ? "#e2e8f0" : isZebra ? "#e5e7eb" : "#ffffff");
+        const alternating = table.alternatingRows !== false;
+        const isZebra = alternating && !isHeader && r % 2 === 1;
+        const cellFill = cellObj?.fillColor || customSt?.fillColor ||
+          (isHeader ? "#e2e8f0" : isZebra ? table.bandedFillColor || "#e5e7eb" : "#ffffff");
+        ctx.fillStyle = cellFill;
         ctx.fillRect(curX, curY, drawW, drawH);
         ctx.strokeStyle = customSt?.borderColor || table.borderColor || "#334155";
         ctx.lineWidth = 1.5;
         ctx.strokeRect(curX, curY, drawW, drawH);
 
-        const cellText = String(cellObj ? cellObj.text || "" : rawCell || "")
-          .replace(/\uFFFC/g, "")
-          .trim();
-        if (cellText) {
-          const cellFs = Number(cellObj?.fontSize || customSt?.fontSize) || fontSize;
-          const isBoldCell = cellObj?.bold ?? customSt?.bold ?? isHeader;
-          const cellFont = `${isBoldCell ? "600 " : ""}${cellFs}px ${SANS_FONT_STACK}`;
-          const metrics = measureFontMetrics(ctx, cellFont, cellFs);
-          const vAlign = cellObj?.verticalAlign || customSt?.verticalAlign || "middle";
-          const baselineY = vAlign === "top"
-            ? curY + 6 + metrics.ascent
-            : vAlign === "bottom"
-            ? curY + drawH - 6 - metrics.descent
-            : curY + (drawH + metrics.ascent - metrics.descent) / 2;
-          ctx.fillStyle = cellObj?.color || customSt?.color || "#0f172a";
-          ctx.font = cellFont;
-          const cellAlign = cellObj?.align || customSt?.align || "center";
-          ctx.textAlign = cellAlign;
-          ctx.textBaseline = "alphabetic";
-          const maxCellW = Math.max(8, drawW - 16);
-          const drawX = cellAlign === "left"
-            ? curX + 8
-            : cellAlign === "right"
-            ? curX + drawW - 8
-            : curX + drawW / 2;
-          ctx.fillText(cellText, drawX, baselineY, maxCellW);
-          if (textLines) {
-            const measuredW = Number(ctx.measureText(cellText).width) || 0;
-            const drawnW = Math.min(measuredW, maxCellW);
-            const cellX = cellAlign === "left"
-              ? curX + 8
-              : cellAlign === "right"
-              ? curX + drawW - 8 - drawnW
-              : curX + (drawW - drawnW) / 2;
-            textLines.push({
-              x: cellX,
-              y: baselineY,
+        const rich = table.richCells?.[r]?.[c] || null;
+        const cellFs = Number(cellObj?.fontSize || customSt?.fontSize) || fontSize;
+        const cellAlign = cellObj?.align || customSt?.align || "center";
+        const vAlign = cellObj?.verticalAlign || customSt?.verticalAlign || "middle";
+        let paragraphs;
+        if (rich?.paragraphs?.length) {
+          paragraphs = rich.paragraphs.map((p) => ({ ...p, align: p.align || cellAlign }));
+        } else {
+          const cellText = String(cellObj ? cellObj.text || "" : rawCell || "")
+            .replace(/\uFFFC/g, "");
+          if (!cellText.trim()) {
+            paragraphs = [];
+          } else {
+            paragraphs = cellText.split(/\r\n|\r|\n/).map((lineText) => ({
+              align: cellAlign,
+              lineHeight: 1.2,
               fontSize: cellFs,
               runs: [{
-                text: cellText,
+                text: lineText,
                 fontSize: cellFs,
-                isMono: false,
-                width: drawnW,
-                chars: collectCharEntries(ctx, cellFont, cellText, drawnW, charCache),
+                fontName: cellObj?.fontName || customSt?.fontName || null,
+                color: cellObj?.color || customSt?.color || "#0f172a",
+                bold: cellObj?.bold ?? customSt?.bold ?? isHeader,
+                italic: cellObj?.italic ?? customSt?.italic,
+                underline: Boolean(cellObj?.underline ?? customSt?.underline),
+                strikethru: Boolean(
+                  cellObj?.strikethrough ?? cellObj?.strikethru ?? customSt?.strikethrough,
+                ),
+                backgroundColor: cellObj?.highlightColor || cellObj?.backgroundColor || null,
               }],
-            });
+            }));
+          }
+        }
+
+        if (paragraphs.length > 0) {
+          const padX = 8;
+          const padY = 6;
+          const contentW = Math.max(20, drawW - padX * 2);
+          const contentH = Math.max(0, drawH - padY * 2);
+          const laidOut = [];
+          let yOff = 0;
+          for (const para of paragraphs) {
+            const lines = wrapStyledParagraph(ctx, para, contentW, cellFs, charCache);
+            for (const line of lines) {
+              const metrics = resolveLineSpacingMetrics(ctx, para, line, cellFs);
+              laidOut.push({ ...line, ...metrics, yOffset: yOff, align: para.align || cellAlign });
+              yOff += metrics.lineHeightPx;
+            }
+          }
+          const firstLine = laidOut[0];
+          const lastLine = laidOut[laidOut.length - 1];
+          const inkTopOffset = firstLine.extraAboveBaseline;
+          const inkBottom = lastLine.yOffset + lastLine.extraAboveBaseline + lastLine.lineAscent +
+            lastLine.lineDescent;
+          const inkHeight = Math.max(0, inkBottom - inkTopOffset);
+          let startY = curY + padY;
+          if (vAlign === "middle") {
+            startY = curY + padY + Math.max(0, (contentH - inkHeight) / 2) - inkTopOffset;
+          } else if (vAlign === "bottom") {
+            startY = curY + padY + Math.max(0, contentH - inkBottom);
+          }
+          const contentLeft = curX + padX;
+          ctx.textAlign = "left";
+          ctx.textBaseline = "alphabetic";
+          const cellDarkBg = isDarkColor(cellFill);
+          for (const line of laidOut) {
+            const lineAlign = line.align || cellAlign;
+            let lineX = contentLeft;
+            if (lineAlign === "center") {
+              lineX = contentLeft + (contentW - line.width) / 2;
+            } else if (lineAlign === "right") {
+              lineX = contentLeft + contentW - line.width;
+            }
+            const baselineY = startY + line.yOffset + line.lineAscent + line.extraAboveBaseline;
+            drawStyledLineRuns(ctx, line, lineX, baselineY, textLines, charCache, cellDarkBg);
           }
         }
         curX += cw;
@@ -1862,6 +1893,183 @@
     return total;
   }
 
+  /**
+   * 折り返し済み 1 行の文字ランを装飾 (背景・太字/斜体・上下付き・baselineShift・tracking・タブ・palt・下線/取り消し線) 付きで描画し、
+   * 透明テキスト層 (textLines / pdfRuns) へも出力する。drawRichTextItem と表セル描画で共有する
+   */
+  function drawStyledLineRuns(ctx, line, lineStartX, baselineY, textLines, charCache, hasDarkBg) {
+    const pdfRuns = [];
+    let curX = lineStartX;
+    const { lineAscent, lineDescent } = line;
+    for (const run of line.runs || []) {
+      if (!run.text) continue;
+      if (run.backgroundColor) {
+        ctx.fillStyle = run.backgroundColor;
+        ctx.fillRect(
+          curX,
+          baselineY - lineAscent,
+          run.width + 1,
+          Math.max((line.maxFontSize || 24) * 1.15, lineAscent + lineDescent),
+        );
+      }
+      ctx.font = run.font;
+      const fillColor = resolveReadableColor(
+        run.color,
+        Boolean(run.backgroundColor) || hasDarkBg,
+      );
+      const baseFs = Math.max(10, Number(run.fontSize) || 20);
+      const fs = run.superscript === 1 || run.superscript === 2
+        ? Math.max(8, Math.round(baseFs * 0.65))
+        : baseFs;
+      // baselineShift は Y-down キャンバスで正値が上方向へのシフトを表す
+      const baselineShift = Number(run.baselineShift) || 0;
+      const runBaselineY = (run.superscript === 1
+        ? baselineY - baseFs * 0.35
+        : run.superscript === 2
+        ? baselineY + baseFs * 0.2
+        : baselineY) - baselineShift;
+      ctx.fillStyle = fillColor;
+      if (run.textShadow) {
+        applyCanvasShadow(ctx, run.textShadow);
+      }
+      const tracking = Number(run.tracking) || 0;
+      const runText = String(run.text);
+      const hasTab = runText.indexOf("\t") >= 0;
+      const hasPalt = Array.from(runText).some((ch) =>
+        isPaltChar(ch)
+      );
+      const lineTabs = Array.isArray(line.tabs) ? line.tabs : null;
+      const lineDefaultTab = Number(line.defaultTabStops) || 0;
+      const runStartPos = curX - lineStartX;
+      const charEntries = (tracking !== 0 || hasTab || hasPalt || textLines)
+        ? collectCharEntries(
+          ctx,
+          run.font,
+          runText,
+          run.width,
+          charCache,
+          run,
+          lineTabs,
+          lineDefaultTab,
+          runStartPos,
+        )
+        : null;
+      if (!charEntries) {
+        ctx.fillText(runText, curX, runBaselineY);
+        if (
+          run.textStroke?.color && run.textStroke?.width > 0 && typeof ctx.strokeText === "function"
+        ) {
+          ctx.strokeStyle = run.textStroke.color;
+          ctx.lineWidth = run.textStroke.width;
+          ctx.strokeText(runText, curX, runBaselineY);
+        }
+      } else {
+        // tracking / タブ / palt があるランは文字単位で配置する
+        // palt の開き括弧は詰めた半幅分だけ左にずらして単独描画し、閉じ括弧・句読点は
+        // penX にそのまま描く (いずれもアドバンスは半分に詰める)
+        const strokeRun = run.textStroke?.color && run.textStroke?.width > 0 &&
+          typeof ctx.strokeText === "function";
+        if (strokeRun) {
+          ctx.strokeStyle = run.textStroke.color;
+          ctx.lineWidth = run.textStroke.width;
+        }
+        let penX = curX;
+        let segStart = 0;
+        const drawSeg = (from, to) => {
+          if (to <= from) return;
+          const segText = charEntries.slice(from, to).map((e) => e.ch).join("");
+          ctx.fillText(segText, penX, runBaselineY);
+          if (strokeRun) ctx.strokeText(segText, penX, runBaselineY);
+        };
+        // segStart..to を penX に描画し、その分だけ penX を進める
+        const flushSeg = (to) => {
+          drawSeg(segStart, to);
+          for (let k = segStart; k < to; k++) penX += charEntries[k].width;
+          segStart = to;
+        };
+        for (let i = 0; i < charEntries.length; i++) {
+          const ch = charEntries[i].ch;
+          if (ch === "\t") {
+            // タブ自体は描画せず、次のタブストップまでのアドバンスだけ進める
+            flushSeg(i);
+            penX += charEntries[i].width;
+            segStart = i + 1;
+            continue;
+          }
+          if (PALT_OPEN_CHARS.includes(ch)) {
+            // 開き括弧は em の右半分 [0.5em..1em] に実インクがあるため、直前のセグメントを
+            // 先に描画して penX を進めてから、詰めた半幅分だけ左にずらして単独で描く。
+            // こうすると実インクは penX ちょうどから始まり、後続文字と重ならない
+            flushSeg(i);
+            const trimmedLeft = charEntries[i].width;
+            ctx.fillText(ch, penX - trimmedLeft, runBaselineY);
+            if (strokeRun) ctx.strokeText(ch, penX - trimmedLeft, runBaselineY);
+            penX += trimmedLeft;
+            segStart = i + 1;
+            continue;
+          }
+          // 閉じ括弧・句読点は em の左半分 [0..0.5em] に実インクがあるため penX にそのまま描き、
+          // アドバンスだけ半幅に詰める
+          const mustBreak = tracking !== 0 || isPaltChar(ch);
+          if (mustBreak || i === charEntries.length - 1) {
+            drawSeg(segStart, i + 1);
+            for (let k = segStart; k <= i; k++) penX += charEntries[k].width;
+            segStart = i + 1;
+          }
+        }
+      }
+      if (run.textShadow) clearCanvasShadow(ctx);
+
+      if (textLines && run.text.length > 0) {
+        pdfRuns.push({
+          text: run.text,
+          fontSize: fs,
+          isMono: isMonoFont(run.fontName),
+          width: run.width,
+          chars: charEntries ||
+            collectCharEntries(
+              ctx,
+              run.font,
+              runText,
+              run.width,
+              charCache,
+              run,
+              lineTabs,
+              lineDefaultTab,
+              runStartPos,
+            ),
+        });
+      }
+
+      if (run.underline) {
+        ctx.strokeStyle = run.underlineColor || fillColor;
+        ctx.lineWidth = Math.max(1, fs * 0.06);
+        ctx.beginPath();
+        ctx.moveTo(curX, runBaselineY + Math.max(2, lineDescent * 0.45));
+        ctx.lineTo(curX + run.width, runBaselineY + Math.max(2, lineDescent * 0.45));
+        ctx.stroke();
+      }
+      if (run.strikethru) {
+        ctx.strokeStyle = run.strikethruColor || fillColor;
+        ctx.lineWidth = Math.max(1.5, fs * 0.07);
+        ctx.beginPath();
+        ctx.moveTo(curX, runBaselineY - lineAscent * 0.36);
+        ctx.lineTo(curX + run.width, runBaselineY - lineAscent * 0.36);
+        ctx.stroke();
+      }
+      curX += run.width;
+    }
+
+    if (textLines && pdfRuns.some((r) => r.text.trim().length > 0)) {
+      textLines.push({
+        x: lineStartX,
+        y: baselineY,
+        fontSize: pdfRuns[0].fontSize,
+        runs: pdfRuns,
+      });
+    }
+  }
+
   function drawRichTextItem(
     ctx,
     block,
@@ -2067,183 +2275,22 @@
       }
 
       const lineStartX = curX;
-      const pdfRuns = [];
-      const { lineAscent, lineDescent, extraAboveBaseline } = line;
+      const { lineAscent, extraAboveBaseline } = line;
       const baselineY = curY + lineAscent + extraAboveBaseline;
       if (line.paraFillColor) {
         ctx.fillStyle = line.paraFillColor;
         ctx.fillRect(contentLeft, curY, contentW, line.lineHeightPx);
       }
 
-      for (const run of line.runs) {
-        if (!run.text) continue;
-        if (run.backgroundColor) {
-          ctx.fillStyle = run.backgroundColor;
-          ctx.fillRect(
-            curX,
-            baselineY - lineAscent,
-            run.width + 1,
-            Math.max(line.maxFontSize * 1.15, lineAscent + lineDescent),
-          );
-        }
-        ctx.font = run.font;
-        const hasDarkBg = hasDarkShapeOrSceneBackground(block, sceneBackground);
-        const fillColor = resolveReadableColor(
-          run.color,
-          Boolean(run.backgroundColor) || hasDarkBg,
-        );
-        const baseFs = Math.max(10, Number(run.fontSize) || 20);
-        const fs = run.superscript === 1 || run.superscript === 2
-          ? Math.max(8, Math.round(baseFs * 0.65))
-          : baseFs;
-        // baselineShift は Y-down キャンバスで正値が上方向へのシフトを表す
-        const baselineShift = Number(run.baselineShift) || 0;
-        const runBaselineY = (run.superscript === 1
-          ? baselineY - baseFs * 0.35
-          : run.superscript === 2
-          ? baselineY + baseFs * 0.2
-          : baselineY) - baselineShift;
-        ctx.fillStyle = fillColor;
-        if (run.textShadow) {
-          applyCanvasShadow(ctx, run.textShadow);
-        }
-        const tracking = Number(run.tracking) || 0;
-        const runText = String(run.text);
-        const hasTab = runText.indexOf("\t") >= 0;
-        const hasPalt = Array.from(runText).some((ch) =>
-          isPaltChar(ch)
-        );
-        const lineTabs = Array.isArray(line.tabs) ? line.tabs : null;
-        const lineDefaultTab = Number(line.defaultTabStops) || 0;
-        const runStartPos = curX - lineStartX;
-        const charEntries = (tracking !== 0 || hasTab || hasPalt || textLines)
-          ? collectCharEntries(
-            ctx,
-            run.font,
-            runText,
-            run.width,
-            charCache,
-            run,
-            lineTabs,
-            lineDefaultTab,
-            runStartPos,
-          )
-          : null;
-        if (!charEntries) {
-          ctx.fillText(runText, curX, runBaselineY);
-          if (
-            run.textStroke?.color && run.textStroke?.width > 0 &&
-            typeof ctx.strokeText === "function"
-          ) {
-            ctx.strokeStyle = run.textStroke.color;
-            ctx.lineWidth = run.textStroke.width;
-            ctx.strokeText(runText, curX, runBaselineY);
-          }
-        } else {
-          // tracking / タブ / palt があるランは文字単位で配置する
-          // palt の開き括弧は詰めた半幅分だけ左にずらして単独描画し、閉じ括弧・句読点は
-          // penX にそのまま描く (いずれもアドバンスは半分に詰める)
-          const strokeRun = run.textStroke?.color && run.textStroke?.width > 0 &&
-            typeof ctx.strokeText === "function";
-          if (strokeRun) {
-            ctx.strokeStyle = run.textStroke.color;
-            ctx.lineWidth = run.textStroke.width;
-          }
-          let penX = curX;
-          let segStart = 0;
-          const drawSeg = (from, to) => {
-            if (to <= from) return;
-            const segText = charEntries.slice(from, to).map((e) => e.ch).join("");
-            ctx.fillText(segText, penX, runBaselineY);
-            if (strokeRun) ctx.strokeText(segText, penX, runBaselineY);
-          };
-          // segStart..to を penX に描画し、その分だけ penX を進める
-          const flushSeg = (to) => {
-            drawSeg(segStart, to);
-            for (let k = segStart; k < to; k++) penX += charEntries[k].width;
-            segStart = to;
-          };
-          for (let i = 0; i < charEntries.length; i++) {
-            const ch = charEntries[i].ch;
-            if (ch === "\t") {
-              // タブ自体は描画せず、次のタブストップまでのアドバンスだけ進める
-              flushSeg(i);
-              penX += charEntries[i].width;
-              segStart = i + 1;
-              continue;
-            }
-            if (PALT_OPEN_CHARS.includes(ch)) {
-              // 開き括弧は em の右半分 [0.5em..1em] に実インクがあるため、直前のセグメントを
-              // 先に描画して penX を進めてから、詰めた半幅分だけ左にずらして単独で描く。
-              // こうすると実インクは penX ちょうどから始まり、後続文字と重ならない
-              flushSeg(i);
-              const trimmedLeft = charEntries[i].width;
-              ctx.fillText(ch, penX - trimmedLeft, runBaselineY);
-              if (strokeRun) ctx.strokeText(ch, penX - trimmedLeft, runBaselineY);
-              penX += trimmedLeft;
-              segStart = i + 1;
-              continue;
-            }
-            // 閉じ括弧・句読点は em の左半分 [0..0.5em] に実インクがあるため penX にそのまま描き、
-            // アドバンスだけ半幅に詰める
-            const mustBreak = tracking !== 0 || isPaltChar(ch);
-            if (mustBreak || i === charEntries.length - 1) {
-              drawSeg(segStart, i + 1);
-              for (let k = segStart; k <= i; k++) penX += charEntries[k].width;
-              segStart = i + 1;
-            }
-          }
-        }
-        if (run.textShadow) clearCanvasShadow(ctx);
-
-        if (textLines && run.text.length > 0) {
-          pdfRuns.push({
-            text: run.text,
-            fontSize: fs,
-            isMono: isMonoFont(run.fontName),
-            width: run.width,
-            chars: charEntries ||
-              collectCharEntries(
-                ctx,
-                run.font,
-                runText,
-                run.width,
-                charCache,
-                run,
-                lineTabs,
-                lineDefaultTab,
-                runStartPos,
-              ),
-          });
-        }
-
-        if (run.underline) {
-          ctx.strokeStyle = run.underlineColor || fillColor;
-          ctx.lineWidth = Math.max(1, fs * 0.06);
-          ctx.beginPath();
-          ctx.moveTo(curX, runBaselineY + Math.max(2, lineDescent * 0.45));
-          ctx.lineTo(curX + run.width, runBaselineY + Math.max(2, lineDescent * 0.45));
-          ctx.stroke();
-        }
-        if (run.strikethru) {
-          ctx.strokeStyle = run.strikethruColor || fillColor;
-          ctx.lineWidth = Math.max(1.5, fs * 0.07);
-          ctx.beginPath();
-          ctx.moveTo(curX, runBaselineY - lineAscent * 0.36);
-          ctx.lineTo(curX + run.width, runBaselineY - lineAscent * 0.36);
-          ctx.stroke();
-        }
-        curX += run.width;
-      }
-
-      if (textLines && pdfRuns.some((r) => r.text.trim().length > 0)) {
-        textLines.push({
-          x: lineStartX,
-          y: baselineY,
-          fontSize: pdfRuns[0].fontSize,
-          runs: pdfRuns,
-        });
-      }
+      drawStyledLineRuns(
+        ctx,
+        line,
+        lineStartX,
+        baselineY,
+        textLines,
+        charCache,
+        hasDarkShapeOrSceneBackground(block, sceneBackground),
+      );
     }
     ctx.restore();
   }

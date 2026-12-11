@@ -2493,7 +2493,12 @@ Deno.test("Spec Wave 2c: TST 非表示行/列フィルタ・Merge再マップ・
     assert.equal(pdfRes.ok, true);
     verifyPdfStructure(pdfRes.pdfBytes);
     assert.ok(ops.some((o) => o.type === "fillRect" && o.fillStyle === "rgba(51, 102, 204, 1)"));
-    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "2001-01-02"));
+    // セル幅 (140px) に対して 28px フォントの "2001-01-02" (140px) は収まらないため
+    // 従来の横圧縮ではなく自動折り返しされ、分割フラグメントとして描画される
+    const dateFragments = ops
+      .filter((o) => o.type === "fillText" && o.x < 190 && /^[0-9-]+$/.test(o.text))
+      .map((o) => o.text);
+    assert.equal(dateFragments.join(""), "2001-01-02");
     assert.ok(!ops.some((o) => o.type === "fillText" && o.text === "非表示セル"));
   } finally {
     globalThis.ManabaExtIworkParser = originalParser;
@@ -3251,5 +3256,294 @@ Deno.test("Spec Wave 3c: maskAngle:30 の MaskArchive でクリップ前に rota
     globalThis.ManabaExtIworkParser = originalParser;
     globalThis.OffscreenCanvas = originalOffscreen;
     globalThis.createImageBitmap = originalCreateImageBitmap;
+  }
+});
+
+Deno.test("Spec Table Banding/RichText: TableStyleArchive(6003) bandedRows/bandedFill と RichTextセル(6218+2001) を実スキーマで抽出・描画する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const rowA0 = encodeTstTileRowCells([{ kind: "string", stringId: 1 }, {
+      kind: "string",
+      stringId: 1,
+    }]);
+    const rowA1 = encodeTstTileRowCells([{ kind: "richText", richTextId: 10 }, {
+      kind: "number",
+      value: 5,
+    }]);
+    const rowB0 = encodeTstTileRowCells([{ kind: "string", stringId: 1 }, {
+      kind: "string",
+      stringId: 1,
+    }]);
+    const rowB1 = encodeTstTileRowCells([{ kind: "string", stringId: 1 }, {
+      kind: "number",
+      value: 7,
+    }]);
+
+    const iwa = buildIwaBytes(rt, [
+      {
+        id: 1,
+        messages: [{
+          type: 2,
+          data: {
+            size: { width: 1920, height: 1080 },
+            slideTree: { slides: [ref(2)] },
+          },
+        }],
+      },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(30), ref(60)] } }] },
+      // 表A: tableStyle に bandedRows=false + bandedFill を明示
+      {
+        id: 30,
+        messages: [{
+          type: 6000,
+          data: {
+            super: { geometry: { position: { x: 40, y: 40 }, size: { width: 300, height: 80 } } },
+            tableModel: ref(31),
+          },
+        }],
+      },
+      {
+        id: 31,
+        messages: [{
+          type: 6001,
+          data: {
+            numberOfRows: 2,
+            numberOfColumns: 2,
+            numberOfHeaderRows: 1,
+            tableStyle: ref(50),
+            baseDataStore: {
+              stringTable: ref(32),
+              richTextTable: ref(36),
+              tiles: { tileSize: 256, tiles: [{ tileid: 0, tile: ref(33) }] },
+            },
+          },
+        }],
+      },
+      // 表B: tableStyle なし (未設定時は従来どおり交互行あり)
+      {
+        id: 60,
+        messages: [{
+          type: 6000,
+          data: {
+            super: { geometry: { position: { x: 40, y: 200 }, size: { width: 300, height: 80 } } },
+            tableModel: ref(61),
+          },
+        }],
+      },
+      {
+        id: 61,
+        messages: [{
+          type: 6001,
+          data: {
+            numberOfRows: 2,
+            numberOfColumns: 2,
+            numberOfHeaderRows: 1,
+            baseDataStore: {
+              stringTable: ref(32),
+              tiles: { tileSize: 256, tiles: [{ tileid: 0, tile: ref(63) }] },
+            },
+          },
+        }],
+      },
+      {
+        id: 32,
+        messages: [{
+          type: 6005,
+          data: {
+            listType: 1,
+            nextListID: 2,
+            entries: [{ key: 1, refcount: 2, string: "ヘッダ" }],
+          },
+        }],
+      },
+      {
+        id: 33,
+        messages: [{
+          type: 6002,
+          data: {
+            rowInfos: [
+              {
+                tileRowIndex: 0,
+                cellCount: 2,
+                storageVersion: 5,
+                cellStorageBuffer: rowA0.cellStorageBuffer,
+                cellOffsets: rowA0.cellOffsets,
+              },
+              {
+                tileRowIndex: 1,
+                cellCount: 2,
+                storageVersion: 5,
+                cellStorageBuffer: rowA1.cellStorageBuffer,
+                cellOffsets: rowA1.cellOffsets,
+              },
+            ],
+          },
+        }],
+      },
+      {
+        id: 63,
+        messages: [{
+          type: 6002,
+          data: {
+            rowInfos: [
+              {
+                tileRowIndex: 0,
+                cellCount: 2,
+                storageVersion: 5,
+                cellStorageBuffer: rowB0.cellStorageBuffer,
+                cellOffsets: rowB0.cellOffsets,
+              },
+              {
+                tileRowIndex: 1,
+                cellCount: 2,
+                storageVersion: 5,
+                cellStorageBuffer: rowB1.cellStorageBuffer,
+                cellOffsets: rowB1.cellOffsets,
+              },
+            ],
+          },
+        }],
+      },
+      // richTextTable: key 10 → RichTextPayloadArchive → TSWP.StorageArchive (2段落 + 文字ラン装飾)
+      {
+        id: 36,
+        messages: [{
+          type: 6005,
+          data: {
+            listType: 1,
+            nextListID: 11,
+            entries: [{ key: 10, refcount: 1, richTextPayload: ref(37) }],
+          },
+        }],
+      },
+      {
+        id: 37,
+        messages: [{
+          type: 6218,
+          data: { storage: ref(39), cellid: { expandedCoord: { row: 1, column: 0 } } },
+        }],
+      },
+      {
+        id: 39,
+        messages: [{
+          type: 2001,
+          data: {
+            text: ["リッチセル", "\n", "2行目"],
+            tableCharStyle: {
+              entries: [
+                { characterIndex: 0, object: ref(42) },
+                { characterIndex: 5, object: ref(43) },
+              ],
+            },
+          },
+        }],
+      },
+      {
+        id: 42,
+        messages: [{
+          type: 2021,
+          data: {
+            charProperties: {
+              fontSize: 20,
+              bold: true,
+              fontName: "HiraKakuProN-W6",
+              fontColor: { r: 0.8, g: 0.1, b: 0.1, a: 1 },
+              underline: 1,
+            },
+          },
+        }],
+      },
+      {
+        id: 43,
+        messages: [{
+          type: 2021,
+          data: { charProperties: { fontSize: 20, italic: true, strikethru: 1 } },
+        }],
+      },
+      // TST.TableStyleArchive (6003) → tableProperties: bandedRows=false, bandedFill=単色
+      {
+        id: 50,
+        messages: [{
+          type: 6003,
+          data: {
+            tableProperties: {
+              bandedRows: false,
+              bandedFill: { color: { r: 0.1, g: 0.2, b: 0.3, a: 1 } },
+            },
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Index/Slide.iwa": iwa } });
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const tables = doc.scenes[0].items.filter((i) => i.kind === "table");
+    assert.equal(tables.length, 2);
+    const tblA = tables.find((t) => t.y === 40);
+    const tblB = tables.find((t) => t.y === 200);
+
+    // bandedRows の実フラグ読み取り: false が明示 → false、未設定 → 従来どおり true
+    assert.equal(tblA.alternatingRows, false);
+    assert.equal(tblA.bandedFillColor, "rgba(26, 51, 77, 1)");
+    assert.equal(tblB.alternatingRows, true);
+    assert.equal(tblB.bandedFillColor, null);
+
+    // リッチテキストセル: plainText は rows へ、段落・ラン装飾は richCells へ保持される
+    assert.equal(tblA.rows[1][0], "リッチセル\n2行目");
+    const rich = tblA.richCells[1][0];
+    assert.ok(rich);
+    assert.equal(rich.paragraphs.length, 2);
+    const run1 = rich.paragraphs[0].runs[0];
+    assert.equal(run1.text, "リッチセル");
+    assert.equal(run1.bold, true);
+    assert.equal(run1.underline, true);
+    assert.equal(run1.fontSize, 20);
+    assert.equal(run1.fontName, "HiraKakuProN-W6");
+    assert.equal(run1.color, "rgba(204, 26, 26, 1)");
+    const run2 = rich.paragraphs[1].runs[0];
+    assert.equal(run2.text, "2行目");
+    assert.equal(run2.italic, true);
+    assert.equal(run2.strikethru, true);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+
+    // bandedRows=false の表Aでは bandedFill 色が一切塗られず、奇数行は白背景
+    assert.ok(!ops.some((o) => o.type === "fillRect" && o.fillStyle === "rgba(26, 51, 77, 1)"));
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 40 && o.y === 80 && o.w === 150 && o.h === 40 &&
+        o.fillStyle === "#ffffff"
+      ),
+    );
+    // tableStyle 未設定の表Bでは従来どおり奇数行にゼブラ (#e5e7eb) が塗られる
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 40 && o.y === 240 && o.w === 150 && o.h === 40 &&
+        o.fillStyle === "#e5e7eb"
+      ),
+    );
+
+    // リッチテキストセルのランが装飾付きで描画される
+    const richOp = ops.find((o) => o.type === "fillText" && o.text === "リッチセル");
+    assert.ok(richOp);
+    assert.ok(richOp.font.includes("700 ") && richOp.font.includes("Hiragino Kaku Gothic ProN"));
+    assert.equal(richOp.fillStyle, "rgba(204, 26, 26, 1)");
+    const secondOp = ops.find((o) => o.type === "fillText" && o.text === "2行目");
+    assert.ok(secondOp);
+    assert.ok(secondOp.font.includes("italic "));
+    // 下線・取り消し線の stroke
+    assert.ok(ops.some((o) => o.type === "stroke" && o.lineWidth >= 1));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
