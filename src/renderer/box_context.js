@@ -218,6 +218,168 @@
   }
 
   /**
+   * 明示的な dashPattern による上書きが無い有効な smartStroke か判定する
+   * @param {object} style
+   * @returns {boolean}
+   */
+  function hasActiveSmartStroke(style) {
+    const name = style?.smartStroke?.strokeName;
+    if (typeof name !== "string" || !name) return false;
+    if (Array.isArray(style?.dashPattern) && style.dashPattern.some((n) => Number(n) > 0)) {
+      return false;
+    }
+    return true;
+  }
+
+  function hashSmartStrokeSeed(strokeName, randomSeed) {
+    let hash = 2166136261 >>> 0;
+    for (let i = 0; i < strokeName.length; i++) {
+      hash ^= strokeName.charCodeAt(i);
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    const seedVal = Number.isFinite(Number(randomSeed))
+      ? Math.abs(Math.round(Number(randomSeed)))
+      : 0;
+    return (hash ^ Math.imul(seedVal + 1, 2654435761)) >>> 0;
+  }
+
+  function createSmartStrokeRng(seed) {
+    let state = (seed >>> 0) || 1;
+    return () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function resolveSmartStrokeProfile(strokeName) {
+    const name = String(strokeName || "").toLowerCase();
+    if (/chalk|pastel|crayon/.test(name)) {
+      return { passes: 3, jitterRatio: 0.28, gapProb: 0.14, grainDensity: 0.75, passAlpha: 0.44 };
+    }
+    if (/charcoal|pencil|graphite/.test(name)) {
+      return { passes: 3, jitterRatio: 0.2, gapProb: 0.08, grainDensity: 0.48, passAlpha: 0.52 };
+    }
+    return { passes: 2, jitterRatio: 0.14, gapProb: 0.04, grainDensity: 0.25, passAlpha: 0.58 };
+  }
+
+  function subdivideSmartPolyline(pts, step, maxPoints = 400) {
+    if (!Array.isArray(pts) || pts.length < 2) return [];
+    let totalLen = 0;
+    for (let i = 1; i < pts.length; i++) {
+      totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    }
+    if (totalLen <= 1e-6) return [];
+    const effStep = Math.max(step, totalLen / maxPoints);
+    const out = [pts[0]];
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1];
+      const b = pts[i];
+      const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+      if (segLen <= 1e-6) continue;
+      const count = Math.max(1, Math.ceil(segLen / effStep));
+      for (let k = 1; k <= count; k++) {
+        const t = k / count;
+        out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * smartStroke 向けのプロシージャルブラシ質感（ジッター多重芯線 + 粒状かすれ）を描画する
+   * @param {object} ctx
+   * @param {Array<Array<{ x: number, y: number }>>} polylines
+   * @param {object} style
+   * @param {string} [overrideColor]
+   */
+  function drawSmartStrokeBrush(ctx, polylines, style, overrideColor) {
+    if (!hasActiveSmartStroke(style) || !Array.isArray(polylines) || polylines.length === 0) {
+      return;
+    }
+    const w = Math.max(1, Number(style.strokeWidth) || 1);
+    const color = overrideColor || style.strokeColor || "#000000";
+    const profile = resolveSmartStrokeProfile(style.smartStroke.strokeName);
+    const rng = createSmartStrokeRng(
+      hashSmartStrokeSeed(style.smartStroke.strokeName, style.smartStroke.randomSeed),
+    );
+    const step = Math.max(2.5, Math.min(6, w * 0.55));
+    const sampledLines = polylines
+      .map((pl) => subdivideSmartPolyline(pl, step))
+      .filter((pl) => pl.length >= 2);
+    if (sampledLines.length === 0) return;
+
+    const baseAlpha = Number.isFinite(Number(ctx.globalAlpha)) ? Number(ctx.globalAlpha) : 1;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    for (let pass = 0; pass < profile.passes; pass++) {
+      const passWidth = Math.max(1, w * (pass === 0 ? 0.56 : 0.32));
+      ctx.lineWidth = passWidth;
+      ctx.globalAlpha = baseAlpha * (pass === 0 ? profile.passAlpha : profile.passAlpha * 0.72);
+      const maxJitter = w * profile.jitterRatio;
+
+      for (const pl of sampledLines) {
+        ctx.beginPath();
+        let penDown = false;
+        for (let i = 0; i < pl.length; i++) {
+          const prev = pl[Math.max(0, i - 1)];
+          const next = pl[Math.min(pl.length - 1, i + 1)];
+          const tx = next.x - prev.x;
+          const ty = next.y - prev.y;
+          const tLen = Math.hypot(tx, ty) || 1;
+          const nx = -ty / tLen;
+          const ny = tx / tLen;
+          const jitter = (rng() * 2 - 1) * maxJitter;
+          const px = pl[i].x + nx * jitter;
+          const py = pl[i].y + ny * jitter;
+
+          if (!penDown) {
+            ctx.moveTo(px, py);
+            penDown = true;
+          } else if (i < pl.length - 1 && rng() < profile.gapProb) {
+            // 紙目の引っかかりによる微細な途切れ
+            ctx.moveTo(px, py);
+          } else {
+            ctx.lineTo(px, py);
+          }
+        }
+        ctx.stroke();
+      }
+    }
+
+    if (profile.grainDensity > 0 && typeof ctx.rect === "function") {
+      ctx.globalAlpha = baseAlpha * 0.3;
+      ctx.beginPath();
+      for (const pl of sampledLines) {
+        for (let i = 0; i < pl.length; i++) {
+          if (rng() > profile.grainDensity) continue;
+          const prev = pl[Math.max(0, i - 1)];
+          const next = pl[Math.min(pl.length - 1, i + 1)];
+          const tx = next.x - prev.x;
+          const ty = next.y - prev.y;
+          const tLen = Math.hypot(tx, ty) || 1;
+          const nx = -ty / tLen;
+          const ny = tx / tLen;
+          const spread = (rng() * 2 - 1) * w * 0.45;
+          const r = Math.max(0.6, w * (0.1 + rng() * 0.14));
+          const px = pl[i].x + nx * spread;
+          const py = pl[i].y + ny * spread;
+          ctx.rect(px - r, py - r, r * 2, r * 2);
+        }
+      }
+      ctx.fill();
+    }
+
+    ctx.globalAlpha = baseAlpha;
+    ctx.restore();
+  }
+
+  /**
    * 放射グラデーションの start/end (TSD.TransformGradientArchive) を描画ボックスへ写像する
    */
   function mapGradientPoint(pt, rx, ry, absW, absH, baseNaturalSize) {
@@ -352,6 +514,8 @@
     clearCanvasShadow,
     drawBoxShadowUnderlay,
     smartStrokeDashPattern,
+    hasActiveSmartStroke,
+    drawSmartStrokeBrush,
     resolveStrokeDash,
     applyStrokeStyle,
     clearStrokeDash,
