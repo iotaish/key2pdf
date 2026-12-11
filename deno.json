@@ -5,7 +5,8 @@
     "fmt": "deno fmt src/ scripts/ tests/",
     "fmt:check": "deno fmt --check src/ scripts/ tests/",
     "build": "deno run --allow-read --allow-write scripts/build.ts",
-    "check": "deno task fmt:check && deno task lint && deno task test"
+    "check": "deno task fmt:check && deno task lint && deno task test",
+    "diff": "deno run --no-lock --allow-read --allow-write --allow-env --allow-net=127.0.0.1,localhost --allow-run --allow-sys scripts/diff_keynote.ts"
   },
   "lint": {
     "exclude": ["vendor/", "dist/"],
