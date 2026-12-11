@@ -156,14 +156,157 @@
     return color;
   }
 
-  function getArrowHeadSize(strokeWidth) {
-    return Math.max(13, (Number(strokeWidth) || 3) * 4.2);
+  function cubicAxisBounds(p0, p1, p2, p3) {
+    const a = p3 - 3 * p2 + 3 * p1 - p0;
+    const b = p2 - 2 * p1 + p0;
+    const c = p1 - p0;
+    const ts = [0, 1];
+    if (Math.abs(a) < 1e-12) {
+      if (Math.abs(b) > 1e-12) {
+        const t = -c / (2 * b);
+        if (t > 0 && t < 1) ts.push(t);
+      }
+    } else {
+      const disc = b * b - a * c;
+      if (disc >= 0) {
+        const s = Math.sqrt(disc);
+        const t1 = (-b + s) / a;
+        const t2 = (-b - s) / a;
+        if (t1 > 0 && t1 < 1) ts.push(t1);
+        if (t2 > 0 && t2 < 1) ts.push(t2);
+      }
+    }
+    let min = Infinity;
+    let max = -Infinity;
+    for (const t of ts) {
+      const mt = 1 - t;
+      const v = mt * mt * mt * p0 + 3 * mt * mt * t * p1 + 3 * mt * t * t * p2 + t * t * t * p3;
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    return [min, max];
+  }
+
+  function computeLineEndBounds(elements) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let cx = 0;
+    let cy = 0;
+    let sx = 0;
+    let sy = 0;
+    let pointCount = 0;
+
+    const expand = (x, y) => {
+      pointCount++;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    };
+
+    for (const el of elements || []) {
+      const t = Number(el.type);
+      const pts = el.points || [];
+      if (t === 1 && pts[0]) {
+        cx = Number(pts[0].x || 0);
+        cy = Number(pts[0].y || 0);
+        sx = cx;
+        sy = cy;
+        expand(cx, cy);
+      } else if (t === 2 && pts[0]) {
+        cx = Number(pts[0].x || 0);
+        cy = Number(pts[0].y || 0);
+        expand(cx, cy);
+      } else if (t === 3 && pts.length >= 2) {
+        const x1 = Number(pts[0].x || 0);
+        const y1 = Number(pts[0].y || 0);
+        const x2 = Number(pts[1].x || 0);
+        const y2 = Number(pts[1].y || 0);
+        const [lx, hx] = cubicAxisBounds(
+          cx,
+          cx + (2 / 3) * (x1 - cx),
+          x2 + (2 / 3) * (x1 - x2),
+          x2,
+        );
+        const [ly, hy] = cubicAxisBounds(
+          cy,
+          cy + (2 / 3) * (y1 - cy),
+          y2 + (2 / 3) * (y1 - y2),
+          y2,
+        );
+        expand(lx, ly);
+        expand(hx, hy);
+        cx = x2;
+        cy = y2;
+      } else if (t === 4 && pts.length >= 3) {
+        const x1 = Number(pts[0].x || 0);
+        const y1 = Number(pts[0].y || 0);
+        const x2 = Number(pts[1].x || 0);
+        const y2 = Number(pts[1].y || 0);
+        const x3 = Number(pts[2].x || 0);
+        const y3 = Number(pts[2].y || 0);
+        const [lx, hx] = cubicAxisBounds(cx, x1, x2, x3);
+        const [ly, hy] = cubicAxisBounds(cy, y1, y2, y3);
+        expand(lx, ly);
+        expand(hx, hy);
+        cx = x3;
+        cy = y3;
+      } else if (t === 5) {
+        cx = sx;
+        cy = sy;
+      }
+    }
+
+    if (pointCount < 2) return null;
+    const width = Math.max(0, maxX - minX);
+    const height = Math.max(0, maxY - minY);
+    if (width <= 1e-4 && height <= 1e-4) return null;
+    return { minX, minY, maxX, maxY, width, height };
+  }
+
+  function resolveLineEndGeometry(lineEnd, strokeWidth) {
+    if (!lineEnd) return null;
+    const bounds = computeLineEndBounds(lineEnd.elements);
+    if (bounds) {
+      // TSD.LineEndArchive の path は +Y が進行方向、endPoint が軸線との接続基準点
+      const maxDim = Math.max(bounds.width, bounds.height, 1);
+      const targetSpan = Math.max(11, (Number(strokeWidth) || 3) * 3.6);
+      const scale = targetSpan / maxDim;
+      const anchorX = Number.isFinite(Number(lineEnd.endPoint?.x))
+        ? Number(lineEnd.endPoint.x)
+        : bounds.minX + bounds.width / 2;
+      const tipY = bounds.maxY;
+      const endY = Number.isFinite(Number(lineEnd.endPoint?.y))
+        ? Number(lineEnd.endPoint.y)
+        : bounds.minY;
+      const rawSetback = Math.max(0, (tipY - endY) * scale);
+      // 塗りつぶし矢尻の接続境界でサブピクセル隙間が出ないよう最小限 (0.5px) の重なりを残す
+      const seamOverlap = lineEnd.isFilled !== false && rawSetback > 1
+        ? Math.min(0.5, rawSetback * 0.1)
+        : 0;
+      return {
+        hasPath: true,
+        elements: lineEnd.elements,
+        scale,
+        anchorX,
+        tipY,
+        setback: Math.max(0, rawSetback - seamOverlap),
+      };
+    }
+
+    const size = Math.max(13, (Number(strokeWidth) || 3) * 4.2);
+    return {
+      hasPath: false,
+      size,
+      halfWidth: size * 0.42,
+      setback: lineEnd.isFilled !== false ? size * 0.75 : 0,
+    };
   }
 
   function getArrowShaftSetback(lineEnd, strokeWidth) {
-    if (!lineEnd || lineEnd.isFilled === false) return 0;
-    // 塗りつぶし矢尻の先端から軸の角や丸端が突き出ないよう、矢尻内部 (先端から 75%) で軸を止める
-    return getArrowHeadSize(strokeWidth) * 0.75;
+    return resolveLineEndGeometry(lineEnd, strokeWidth)?.setback || 0;
   }
 
   function trimPolylineEnds(points, tailTrim, headTrim) {
@@ -206,23 +349,63 @@
   }
 
   function drawArrowHead(ctx, tipX, tipY, dirAngleRad, lineEnd, strokeColor, strokeWidth) {
-    if (!lineEnd) return;
-    const size = getArrowHeadSize(strokeWidth);
-    const halfWidth = size * 0.42;
+    const geom = resolveLineEndGeometry(lineEnd, strokeWidth);
+    if (!geom) return;
     ctx.save();
     ctx.translate(tipX, tipY);
     ctx.rotate(dirAngleRad);
     ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(-size, -halfWidth);
-    ctx.lineTo(-size, halfWidth);
-    ctx.closePath();
+    if (geom.hasPath) {
+      const { elements, scale, anchorX, tipY: pathTipY } = geom;
+      const mapPt = (pt) => ({
+        x: (Number(pt?.y || 0) - pathTipY) * scale,
+        y: (Number(pt?.x || 0) - anchorX) * scale,
+      });
+      let hasStarted = false;
+      for (const el of elements) {
+        const t = Number(el.type);
+        const pts = el.points || [];
+        if (t === 1 && pts[0]) {
+          const p = mapPt(pts[0]);
+          ctx.moveTo(p.x, p.y);
+          hasStarted = true;
+        } else if (t === 2 && pts[0]) {
+          const p = mapPt(pts[0]);
+          if (!hasStarted) {
+            ctx.moveTo(p.x, p.y);
+            hasStarted = true;
+          } else {
+            ctx.lineTo(p.x, p.y);
+          }
+        } else if (t === 3 && pts.length >= 2 && typeof ctx.quadraticCurveTo === "function") {
+          const p1 = mapPt(pts[0]);
+          const p2 = mapPt(pts[1]);
+          ctx.quadraticCurveTo(p1.x, p1.y, p2.x, p2.y);
+          hasStarted = true;
+        } else if (t === 4 && pts.length >= 3 && typeof ctx.bezierCurveTo === "function") {
+          const p1 = mapPt(pts[0]);
+          const p2 = mapPt(pts[1]);
+          const p3 = mapPt(pts[2]);
+          ctx.bezierCurveTo(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
+          hasStarted = true;
+        } else if (t === 5) {
+          ctx.closePath();
+        }
+      }
+    } else {
+      ctx.moveTo(0, 0);
+      ctx.lineTo(-geom.size, -geom.halfWidth);
+      ctx.lineTo(-geom.size, geom.halfWidth);
+      ctx.closePath();
+    }
     ctx.fillStyle = strokeColor || "#000000";
     if (lineEnd.isFilled !== false) {
       ctx.fill();
     } else {
       ctx.strokeStyle = strokeColor || "#000000";
       ctx.lineWidth = Math.max(1.5, Number(strokeWidth) || 2);
+      ctx.lineJoin = lineEnd.lineJoin === 1 ? "round" : lineEnd.lineJoin === 2 ? "bevel" : "miter";
+      ctx.lineCap = "round";
       ctx.stroke();
     }
     ctx.restore();
@@ -417,7 +600,7 @@
     ctx.save();
     ctx.strokeStyle = strokeColor;
     ctx.lineWidth = strokeWidth;
-    ctx.lineCap = "round";
+    ctx.lineCap = style.headLineEnd || style.tailLineEnd ? "butt" : "round";
     ctx.lineJoin = "round";
     if (style.dashPattern?.length) {
       ctx.setLineDash(style.dashPattern);
