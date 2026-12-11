@@ -50,7 +50,11 @@
             ctx.fillStyle = buildCanvasFillStyle(ctx, titleStyle, table.x, table.y, totalW, titleH);
             ctx.fillRect(table.x, table.y, totalW, titleH);
           }
-          if (table.tableNameBorderEnabled === true || titleStyle.strokeColor) {
+          if (
+            table.tableNameBorderEnabled === true ||
+            (table.tableNameBorderEnabled !== false && Number(titleStyle.strokeWidth) > 0 &&
+              Boolean(titleStyle.strokeColor))
+          ) {
             ctx.strokeStyle = titleStyle.strokeColor || table.borderColor || "#334155";
             ctx.lineWidth = Number(titleStyle.strokeWidth || 1.5);
             ctx.strokeRect(table.x, table.y, totalW, titleH);
@@ -68,7 +72,7 @@
               text: String(table.tableName),
               fontSize: tFs,
               fontName: tStyle.fontName || null,
-              color: tStyle.color || "#0f172a",
+              color: tStyle.color || tStyle.tsdFillColor || "#0f172a",
               bold: typeof tStyle.bold === "boolean" ? tStyle.bold : true,
               italic: Boolean(tStyle.italic),
               underline: Boolean(tStyle.underline),

@@ -590,17 +590,11 @@
         }
         if (cp.tsdFillNull === true) {
           next.textFillGradient = null;
-          if (!cp.fontColor && cp.fontColorNull !== true) next.color = null;
+          next.tsdFillColor = null;
         } else if (cp.tsdFill && typeof cp.tsdFill === "object") {
           const pf = parseFillArchive(cp.tsdFill);
-          if (pf.fillGradient) {
-            next.textFillGradient = pf.fillGradient;
-          } else if (pf.fillColor) {
-            next.textFillGradient = null;
-            if (!cp.fontColor) next.color = pf.fillColor;
-          } else {
-            next.textFillGradient = null;
-          }
+          next.textFillGradient = pf.fillGradient || null;
+          next.tsdFillColor = pf.fillColor || null;
         }
 
         applyNullableProp(

@@ -842,9 +842,10 @@
       if (run.isTabRun) {
         if (run.tabLeader && run.width > 0) {
           ctx.fillStyle = fillColor;
-          const lw = Math.max(1, Number(ctx.measureText(run.tabLeader).width) || fs * 0.4);
+          const lw = Math.max(2, Number(ctx.measureText(run.tabLeader).width) || fs * 0.4);
+          const maxEndX = curX + Math.min(run.width, 10000) - 1;
           let lx = curX + 2;
-          while (lx + lw <= curX + run.width - 1) {
+          while (lx + lw <= maxEndX) {
             ctx.fillText(run.tabLeader, lx, runBaselineY);
             lx += lw;
           }
@@ -1151,7 +1152,7 @@
             paraIndex: paraIdx,
             paraFillColor: para.paraFillColor || null,
             paraBorders: Number(para.paraBorders || 0),
-            paraBorderStroke: para.paraBorderStroke ?? null,
+            paraBorderStroke: para.paraBorderStroke,
             ruleOffset: para.ruleOffset || null,
             ruleWidth: para.ruleWidth ?? null,
             indentLeft: line.lineIndexInPara === 0 ? firstIndent : leftIndent,

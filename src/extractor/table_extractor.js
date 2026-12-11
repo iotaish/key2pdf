@@ -657,7 +657,7 @@
           ),
           borderColor: merged.borderColor || null,
           borders,
-          color: merged.color || null,
+          color: merged.color || merged.tsdFillColor || null,
           fontSize: merged.fontSize || null,
           fontName: merged.fontName || null,
           bold: typeof merged.bold === "boolean" ? merged.bold : undefined,

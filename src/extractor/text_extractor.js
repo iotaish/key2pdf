@@ -624,7 +624,7 @@
           : (baseStyle.paraBorders || 0),
         paraBorderStroke: pStyle.paraBorderStroke !== undefined
           ? pStyle.paraBorderStroke
-          : (baseStyle.paraBorderStroke || null),
+          : baseStyle.paraBorderStroke,
         ruleOffset: pStyle.ruleOffset !== undefined
           ? pStyle.ruleOffset
           : (baseStyle.ruleOffset || null),
@@ -692,7 +692,7 @@
       const fontSize = merged.fontSize || options.defaultFontSize || 24;
       const bold = Boolean(merged.bold ?? options.defaultBold);
       const italic = Boolean(merged.italic);
-      const color = merged.color || "#000000";
+      const color = merged.color || merged.tsdFillColor || "#000000";
       const bg = merged.backgroundColor !== undefined
         ? (merged.backgroundColor || (hlId ? "rgba(255, 243, 161, 0.75)" : null))
         : (hlId ? "rgba(255, 243, 161, 0.75)" : null);
@@ -747,7 +747,7 @@
       lineHeight: baseStyle.lineHeight || 1.0,
       lineSpacing: baseStyle.lineSpacing || null,
       fontSize: baseStyle.fontSize || options.defaultFontSize || 24,
-      color: baseStyle.color || "#000000",
+      color: baseStyle.color || baseStyle.tsdFillColor || "#000000",
       layoutStyle,
     };
   }

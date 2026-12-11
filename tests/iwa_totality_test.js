@@ -5393,3 +5393,272 @@ Deno.test("Spec Wave 2g: 実Protobuf TSWP グラデ文字・単語装飾・段�
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("Spec Wave 2h: 監査バグ修正 (tsdFillNull継承保持・strokeNullクリア・enhancedImageData/thumbnailAdjustedフォールバック・deprecated罫線とempty)", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const originalCreateImageBitmap = globalThis.createImageBitmap;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+  globalThis.createImageBitmap = () => Promise.resolve({ width: 40, height: 40, close() {} });
+
+  try {
+    const rawPng = makeMinimalPngBytes();
+    const enhPng = concatBytes([rawPng, new Uint8Array([9, 9, 9])]);
+    const thumbAdjPng = concatBytes([rawPng, new Uint8Array([7, 7, 7, 7])]);
+    const pdfDataBytes = new TextEncoder().encode("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF");
+
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      {
+        id: 3,
+        messages: [{
+          type: 5,
+          data: { drawablesZOrder: [ref(10), ref(20), ref(30), ref(40), ref(50)] },
+        }],
+      },
+      // テキスト継承: 親は赤 fontColor + gradient tsdFill + 下罫線、子は tsdFillNull / strokeNull
+      {
+        id: 11,
+        messages: [{
+          type: 2022,
+          data: {
+            charProperties: {
+              fontSize: 20,
+              fontColor: { r: 1, g: 0, b: 0, a: 1 },
+              tsdFill: {
+                gradient: {
+                  type: 0,
+                  stops: [
+                    { color: { r: 0, g: 1, b: 0, a: 1 }, fraction: 0 },
+                    { color: { r: 0, g: 0, b: 1, a: 1 }, fraction: 1 },
+                  ],
+                },
+              },
+            },
+            paraProperties: {
+              borders: 2,
+              ruleWidth: 3,
+              stroke: { color: { r: 0, g: 0, b: 1, a: 1 }, width: 2, pattern: { type: 1 } },
+            },
+          },
+        }],
+      },
+      {
+        id: 12,
+        messages: [{
+          type: 2021,
+          data: { charProperties: { tsdFillNull: true } },
+        }],
+      },
+      {
+        id: 13,
+        messages: [{
+          type: 2022,
+          data: {
+            super: { super: { parent: ref(11) } },
+            paraProperties: { strokeNull: true },
+          },
+        }],
+      },
+      {
+        id: 14,
+        messages: [{
+          type: 2001,
+          data: {
+            text: ["AB\nNoBorder"],
+            tableParaStyle: {
+              entries: [{ characterIndex: 0, object: ref(11) }, {
+                characterIndex: 3,
+                object: ref(13),
+              }],
+            },
+            tableCharStyle: {
+              entries: [{ characterIndex: 1, object: ref(12) }, { characterIndex: 2 }],
+            },
+          },
+        }],
+      },
+      {
+        id: 10,
+        messages: [{
+          type: 2011,
+          data: {
+            isTextBox: true,
+            super: { geometry: { position: { x: 40, y: 40 }, size: { width: 240, height: 120 } } },
+            ownedStorage: ref(14),
+          },
+        }],
+      },
+      // enhancedImageData フォールバック
+      {
+        id: 20,
+        messages: [{
+          type: 3005,
+          data: {
+            super: { geometry: { position: { x: 320, y: 40 }, size: { width: 100, height: 80 } } },
+            data: { identifier: 301 },
+            enhancedImageData: { identifier: 302 },
+          },
+        }],
+      },
+      // %PDF data + thumbnailAdjustedImageData 優先フォールバック
+      {
+        id: 30,
+        messages: [{
+          type: 3005,
+          data: {
+            super: { geometry: { position: { x: 450, y: 40 }, size: { width: 100, height: 80 } } },
+            data: { identifier: 303 },
+            thumbnailData: { identifier: 301 },
+            thumbnailAdjustedImageData: { identifier: 304 },
+          },
+        }],
+      },
+      // deprecatedHeaderRowSeparatorStroke (.stroke と empty: true 継承クリア)
+      {
+        id: 41,
+        messages: [{
+          type: 6003,
+          data: {
+            tableProperties: {
+              deprecatedHeaderRowSeparatorStroke: {
+                stroke: { color: { r: 0, g: 0.6, b: 0, a: 1 }, width: 2.5, pattern: { type: 1 } },
+              },
+            },
+          },
+        }],
+      },
+      {
+        id: 42,
+        messages: [{
+          type: 6003,
+          data: {
+            super: { super: { parent: ref(41) } },
+            tableProperties: {
+              deprecatedHeaderRowSeparatorStroke: { empty: true },
+            },
+          },
+        }],
+      },
+      {
+        id: 43,
+        messages: [{
+          type: 6005,
+          data: { entries: [{ key: 1, string: "H" }, { key: 2, string: "B" }] },
+        }],
+      },
+      {
+        id: 44,
+        messages: [{
+          type: 6002,
+          data: {
+            rowInfos: [
+              { tileRowIndex: 0, ...encodeTstTileRowCells([{ kind: "string", stringId: 1 }]) },
+              { tileRowIndex: 1, ...encodeTstTileRowCells([{ kind: "string", stringId: 2 }]) },
+            ],
+          },
+        }],
+      },
+      {
+        id: 45,
+        messages: [{
+          type: 6001,
+          data: {
+            tableStyle: ref(41),
+            numberOfRows: 2,
+            numberOfColumns: 1,
+            numberOfHeaderRows: 1,
+            baseDataStore: {
+              stringTable: ref(43),
+              tiles: { tileSize: 256, tiles: [{ tileid: 0, tile: ref(44) }] },
+            },
+          },
+        }],
+      },
+      {
+        id: 40,
+        messages: [{
+          type: 6000,
+          data: {
+            super: { geometry: { position: { x: 40, y: 200 }, size: { width: 120, height: 80 } } },
+            tableModel: ref(45),
+          },
+        }],
+      },
+      {
+        id: 55,
+        messages: [{
+          type: 6001,
+          data: {
+            tableStyle: ref(42),
+            numberOfRows: 2,
+            numberOfColumns: 1,
+            numberOfHeaderRows: 1,
+            baseDataStore: {
+              stringTable: ref(43),
+              tiles: { tileSize: 256, tiles: [{ tileid: 0, tile: ref(44) }] },
+            },
+          },
+        }],
+      },
+      {
+        id: 50,
+        messages: [{
+          type: 6000,
+          data: {
+            super: { geometry: { position: { x: 200, y: 200 }, size: { width: 120, height: 80 } } },
+            tableModel: ref(55),
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, {
+      iwaFiles: { "Document.iwa": iwa },
+      extraFiles: {
+        "Data/raw-301.png": rawPng,
+        "Data/enh-302.png": enhPng,
+        "Data/vec-303.pdf": pdfDataBytes,
+        "Data/thumadj-304.png": thumbAdjPng,
+      },
+    });
+
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const items = doc.scenes[0].items;
+    const txt = items.find((i) => i.kind === "text");
+    assert.ok(txt);
+    assert.ok(txt.paragraphs[0].runs[0].textFillGradient);
+    assert.equal(txt.paragraphs[0].runs[1].textFillGradient, null);
+    // tsdFillNull: true でも親の赤 fontColor が保持される
+    assert.equal(txt.paragraphs[0].runs[1].color, "rgba(255, 0, 0, 1)");
+    // 2段目は strokeNull: true で paraBorderStroke が null クリア
+    assert.equal(txt.paragraphs[1].paraBorderStroke, null);
+
+    const imgs = items.filter((i) => i.kind === "image");
+    assert.equal(imgs[0].bytes.length, enhPng.length);
+    assert.equal(imgs[1].fallbackBytes.length, thumbAdjPng.length);
+
+    const tbls = items.filter((i) => i.kind === "table");
+    assert.equal(tbls[0].cellStyles[0][0].borders.bottom.width, 2.5);
+    assert.equal(tbls[1].cellStyles[0][0].borders.bottom, undefined);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+    // 画像2枚とも drawImage が呼ばれる (%PDF は thumbnailAdjustedImageData へフォールバック)
+    assert.equal(ops.filter((o) => o.type === "drawImage").length, 2);
+    // strokeNull の段落には青い段落罫線が1回だけ(1段目分のみ)描かれる
+    assert.equal(
+      ops.filter((o) => o.type === "stroke" && o.strokeStyle === "rgba(0, 0, 255, 1)").length,
+      1,
+    );
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+    globalThis.createImageBitmap = originalCreateImageBitmap;
+  }
+});

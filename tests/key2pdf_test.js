@@ -6162,3 +6162,159 @@ Deno.test("CanvasRenderer: Wave2 テキストグラデーション・単語装�
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("CanvasRenderer: paraBorders未指定strokeでの既定罫線・2行折返し範囲・strokeNull抑止・tableNameBorderEnabled:false・中央タブ・scaleWithText:falseを検証する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        index: 0,
+        width: 1200,
+        height: 900,
+        background: { fillColor: "#ffffff" },
+        items: [
+          {
+            id: "txtAudit",
+            kind: "text",
+            zIndex: 1,
+            x: 50,
+            y: 40,
+            width: 140,
+            height: 320,
+            geomWidth: 140,
+            geomHeight: 320,
+            hasExplicitBox: true,
+            padding: { top: 0, right: 0, bottom: 0, left: 0 },
+            paragraphs: [
+              {
+                // 2行折り返し + paraBorders: 2 (下線) + ruleWidth: 3 + paraBorderStroke 未設定 (undefined)
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                paraBorders: 2,
+                ruleWidth: 3,
+                runs: [{ text: "123456789012345 12345", fontSize: 20, color: "#0f172a" }],
+              },
+              {
+                // 2行折り返し + paraBorders: 4 (全周) で2行分高さを張る
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                paraBorders: 4,
+                paraBorderStroke: { color: "#2563eb", width: 2 },
+                runs: [{ text: "ABCDEFGHIJKLMNO PQRST", fontSize: 20, color: "#0f172a" }],
+              },
+              {
+                // strokeNull 相当の paraBorderStroke: null で抑止
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                paraBorders: 2,
+                paraBorderStroke: null,
+                ruleWidth: 5,
+                runs: [{ text: "Suppressed", fontSize: 20, color: "#991b1b" }],
+              },
+              {
+                // 中央タブ (alignment: 1)
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                tabs: [{ pos: 100, alignment: 1, leader: "" }],
+                runs: [{ text: "\tABCD", fontSize: 20, color: "#0f172a" }],
+              },
+            ],
+          },
+          {
+            id: "txtListFixed",
+            kind: "text",
+            zIndex: 2,
+            x: 300,
+            y: 40,
+            width: 300,
+            height: 120,
+            geomWidth: 300,
+            geomHeight: 120,
+            hasExplicitBox: true,
+            padding: { top: 0, right: 0, bottom: 0, left: 0 },
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.2,
+              fontSize: 36,
+              listMarker: "* ",
+              listMarkerGeometry: { scale: 0.5, baselineOffset: 2, scaleWithText: false },
+              runs: [{ text: "Fixed bullet", fontSize: 36, color: "#0f172a" }],
+            }],
+          },
+          {
+            id: "tblNoTitleBorder",
+            kind: "table",
+            zIndex: 3,
+            x: 100,
+            y: 420,
+            width: 300,
+            height: 110,
+            tableName: "タイトル枠なし",
+            tableNameEnabled: true,
+            tableNameHeight: 30,
+            tableNameBorderEnabled: false,
+            tableNameShapeStyle: {
+              fillColor: "#f8fafc",
+              strokeColor: "#ef4444",
+              strokeWidth: 4,
+            },
+            tableNameTextStyle: { tsdFillColor: "#1d4ed8", fontSize: 18, align: "center" },
+            rows: [["C1", "C2"]],
+            columnWidths: [150, 150],
+            rowHeights: [80],
+            merges: [],
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc, { maxRenderWidth: 1200 });
+    assert.equal(res.ok, true);
+
+    // 1. paraBorders: 2 & ruleWidth: 3 で既定線描 (#0f172a, width=3) が描かれ、null (width=5) は抑止
+    assert.ok(
+      ops.some((o) => o.type === "stroke" && o.strokeStyle === "#0f172a" && o.lineWidth === 3),
+    );
+    assert.equal(ops.some((o) => o.type === "stroke" && o.lineWidth === 5), false);
+
+    // 2. 2行折り返し段落 (paraBorders: 4) の縦線が2行分の高さを持つ
+    const vMoves = [];
+    for (let i = 0; i + 1 < ops.length; i++) {
+      if (
+        ops[i].type === "moveTo" &&
+        ops[i + 1].type === "lineTo" &&
+        ops[i].x === ops[i + 1].x &&
+        ops[i].x === 50 &&
+        ops[i + 1].y > ops[i].y
+      ) {
+        vMoves.push(ops[i + 1].y - ops[i].y);
+      }
+    }
+    assert.ok(vMoves.some((h) => h > 30)); // 1行 (~24px) を超える 2行分高さ
+
+    // 3. 中央タブ: "ABCD" 幅=40px を boxLeft(50) + 100 (=150) に中央揃え -> x = 150 - 20 = 130
+    const centerTabOp = ops.find((o) => o.type === "fillText" && o.text === "ABCD");
+    assert.ok(centerTabOp);
+    assert.equal(Math.round(centerTabOp.x), 130);
+
+    // 4. scaleWithText: false -> 本文 36px でもリスト記号は基準 24 * 0.5 = 12px
+    const fixedBullet = ops.find((o) => o.type === "fillText" && o.text === "* ");
+    assert.ok(fixedBullet);
+    assert.ok(fixedBullet.font.includes("12px"));
+
+    // 5. tableNameBorderEnabled: false -> shapeStyle に strokeColor があってもタイトル枠線を描かない
+    assert.equal(ops.some((o) => o.type === "strokeRect" && o.strokeStyle === "#ef4444"), false);
+    const titleOp = ops.find((o) => o.type === "fillText" && o.text === "タイトル枠なし");
+    assert.ok(titleOp);
+    assert.equal(titleOp.fillStyle, "#1d4ed8");
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
