@@ -2636,14 +2636,15 @@ Deno.test("Wire Spec: TransformGradient/SmartStroke/Reflection の実バイナ�
     assert.equal(res.ok, true);
     verifyPdfStructure(res.pdfBytes);
 
-    // 放射グラデーション: (25,25)->(150,125), (75,75)->(250,175), r1=hypot(100,50)
+    // 放射グラデーション: start (25,25) は中心 (150,125)、end (75,75)->(250,175) は
+    // 外円周上の一点なので r1=hypot(100,50)。Canvas2D の外円中心 (x1,y1) は (x0,y0) と同じ
     const radialOp = ops.find((o) => o.type === "createRadialGradient");
     assert.ok(radialOp);
     assert.equal(radialOp.x0, 150);
     assert.equal(radialOp.y0, 125);
     assert.equal(radialOp.r0, 0);
-    assert.equal(radialOp.x1, 250);
-    assert.equal(radialOp.y1, 175);
+    assert.equal(radialOp.x1, 150);
+    assert.equal(radialOp.y1, 125);
     assert.ok(Math.abs(radialOp.r1 - Math.hypot(100, 50)) < 1e-9);
 
     // smartStroke: 形状・直線の両方で決定的なブラシ dash が使われる (Chalk2/w4/seed42 と Chalk2/w6/seed7)

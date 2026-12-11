@@ -795,8 +795,6 @@
       if (grad.type === "radial" && typeof ctx.createRadialGradient === "function") {
         let x0 = cx;
         let y0 = cy;
-        let x1 = cx;
-        let y1 = cy;
         let r1 = Math.max(absW, absH) / 2;
         const s = grad.start;
         const e = grad.end;
@@ -808,12 +806,12 @@
           const p1 = mapGradientPoint(e, rx, ry, absW, absH, grad.baseNaturalSize);
           x0 = p0.x;
           y0 = p0.y;
-          x1 = p1.x;
-          y1 = p1.y;
-          r1 = Math.hypot(x1 - x0, y1 - y0);
+          // TSD の end は外円周上の一点なので r1 は p0 との距離。
+          // Canvas2D の (x1, y1) は外円の中心を指すため、内円と同じ (x0, y0) を渡す
+          r1 = Math.hypot(p1.x - x0, p1.y - y0);
           if (!(r1 > 0)) r1 = Math.max(absW, absH) / 2;
         }
-        canvasGrad = ctx.createRadialGradient(x0, y0, 0, x1, y1, r1);
+        canvasGrad = ctx.createRadialGradient(x0, y0, 0, x0, y0, r1);
       } else if (typeof ctx.createLinearGradient === "function") {
         const rawAngle = Number(grad.angle || 0);
         const rad = Math.abs(rawAngle) > Math.PI * 2 + 0.01 ? (rawAngle * Math.PI) / 180 : rawAngle;
@@ -1163,10 +1161,7 @@
       if (shapeDash) ctx.setLineDash(shapeDash);
       ctx.stroke();
     }
-    if (
-      style.reflection &&
-      (Number(style.reflection.transparency) > 0 || Number(style.reflection.opacity) > 0)
-    ) {
+    if (style.reflection && Number(style.reflection.opacity) > 0) {
       drawShapeReflection(ctx, item, style, rx, ry, absW, absH);
     }
     ctx.restore();

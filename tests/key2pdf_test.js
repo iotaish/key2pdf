@@ -2660,6 +2660,20 @@ Deno.test("CanvasRenderer: 放射グラデーション座標写像・smartStroke
             height: 80,
             shapeStyle: { fillColor: "rgba(0, 255, 0, 1)", reflection: null },
           },
+          {
+            // 反射無効: opacity=0 なら transparency=1 でも反射パスを描かない
+            id: "reflection-zero-opacity",
+            kind: "shape",
+            zIndex: 7,
+            x: 500,
+            y: 900,
+            width: 120,
+            height: 80,
+            shapeStyle: {
+              fillColor: "rgba(255, 0, 255, 1)",
+              reflection: { opacity: 0, transparency: 1 },
+            },
+          },
         ],
       }],
     };
@@ -2669,20 +2683,22 @@ Deno.test("CanvasRenderer: 放射グラデーション座標写像・smartStroke
 
     const radialOps = ops.filter((o) => o.type === "createRadialGradient");
     assert.equal(radialOps.length, 3);
-    // baseNaturalSize スケール: x0=100+25*2=150, y0=100+25*1=125, x1=100+75*2=250, y1=100+75*1=175
+    // baseNaturalSize スケール: 中心 (x0,y0)=(100+25*2, 100+25*1)=(150,125)。
+    // end (75,75)->(250,175) は外円周上の一点なので r1=hypot(100,50) であり、
+    // Canvas2D の外円中心 (x1,y1) は内円中心と同じ (x0,y0) になる
     const g0 = radialOps[0];
     assert.equal(g0.x0, 150);
     assert.equal(g0.y0, 125);
     assert.equal(g0.r0, 0);
-    assert.equal(g0.x1, 250);
-    assert.equal(g0.y1, 175);
+    assert.equal(g0.x1, 150);
+    assert.equal(g0.y1, 125);
     assert.ok(Math.abs(g0.r1 - Math.hypot(100, 50)) < 1e-9);
     // 正規化座標フォールバックも同じ写像になる
     const g1 = radialOps[1];
     assert.equal(g1.x0, 150);
     assert.equal(g1.y0, 325);
-    assert.equal(g1.x1, 250);
-    assert.equal(g1.y1, 375);
+    assert.equal(g1.x1, 150);
+    assert.equal(g1.y1, 325);
     // 中心フォールバック: cx=200, cy=550, r1=max(200,100)/2=100
     const g2 = radialOps[2];
     assert.equal(g2.x0, 200);
@@ -2705,12 +2721,12 @@ Deno.test("CanvasRenderer: 放射グラデーション座標写像・smartStroke
     const clipOps = ops.filter((o) => o.type === "clip");
     assert.ok(clipOps.length >= 4); // 反射帯1 + スライス3
     const fillOps = ops.filter((o) => o.type === "fill");
-    // 本体5枚 (radial は gradient fill, chalk/reflected/plain は単色) + 反射3枚
-    assert.ok(fillOps.length >= 8, `fill ops: ${fillOps.length}`);
+    // 本体7枚 (dash-override は fillColor:null でストロークのみ) + 反射3枚
+    assert.ok(fillOps.length >= 10, `fill ops: ${fillOps.length}`);
     // 反射パスは形状直下 (y=580..660) のミラーなので translate(0, 2*(500+80)) が記録される
     assert.ok(ops.some((o) => o.type === "translate" && o.x === 0 && o.y === 1160));
 
-    // reflection: null の図形では反射パスが追加されない (flip は先ほどの3のみ)
+    // reflection: null または opacity=0 の図形では反射パスが追加されない (flip は先ほどの3のみ)
     assert.equal(ops.filter((o) => o.type === "scale" && o.sy === -1).length, 3);
   } finally {
     globalThis.OffscreenCanvas = originalOffscreen;
