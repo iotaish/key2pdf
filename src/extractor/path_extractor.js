@@ -98,6 +98,19 @@
         elements = normed.elements;
         natW = normed.natW;
         natH = normed.natH;
+      } else {
+        // 接続線でも要素座標が naturalSize 枠から平行移動して保存されている場合は原点へ戻す
+        const rawBbox = computePathBounds(elements, 1);
+        if (rawBbox) {
+          const shiftX = rawBbox.minX > 1e-4 && rawBbox.maxX > natW + 1e-4 ? rawBbox.minX : 0;
+          const shiftY = rawBbox.minY > 1e-4 && rawBbox.maxY > natH + 1e-4 ? rawBbox.minY : 0;
+          if (shiftX > 0 || shiftY > 0) {
+            elements = elements.map((el) => ({
+              ...el,
+              points: el.points.map((pt) => ({ x: pt.x - shiftX, y: pt.y - shiftY })),
+            }));
+          }
+        }
       }
       const out = {
         isConnection: Boolean(clps),
