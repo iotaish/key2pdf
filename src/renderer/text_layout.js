@@ -1,0 +1,1105 @@
+// src/renderer/text_layout.js — フォント解決・日本語約物/禁則折り返し・多段組・装飾ラン描画
+
+(() => {
+  const root = globalThis.Key2Pdf ?? (globalThis.Key2Pdf = {});
+  const renderer = root._renderer ?? (root._renderer = {});
+  const { rotatePointAround } = root._shared.geometry;
+  const {
+    withBoxFrame,
+    applyCanvasShadow,
+    clearCanvasShadow,
+    buildCanvasFillStyle,
+  } = renderer.box;
+
+  const SANS_FONT_STACK =
+    '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "Noto Sans JP", system-ui, sans-serif';
+  const SERIF_FONT_STACK =
+    '"Hiragino Mincho ProN", "Yu Mincho", "MS PMincho", "Times New Roman", "Noto Serif JP", Georgia, serif';
+  const ROUNDED_FONT_STACK =
+    '"Hiragino Maru Gothic ProN", "Hiragino Sans", "Yu Gothic", "Meiryo", "Noto Sans JP", system-ui, sans-serif';
+  const MONO_FONT_STACK =
+    '"Menlo", "Monaco", "SFMono-Regular", "Consolas", "Noto Sans Mono CJK JP", monospace';
+
+  const POSTSCRIPT_FAMILY_MAP = [
+    [/^HiraKakuProN/i, '"Hiragino Kaku Gothic ProN", "Hiragino Sans"'],
+    [/^HiraginoSans/i, '"Hiragino Sans"'],
+    [/^HiraMinProN/i, '"Hiragino Mincho ProN"'],
+    [/^HiraMaruProN/i, '"Hiragino Maru Gothic ProN"'],
+    [/^YuGo/i, '"Yu Gothic"'],
+    [/^YuMin/i, '"Yu Mincho"'],
+    [/^HelveticaNeue/i, '"Helvetica Neue"'],
+    [/^Helvetica/i, '"Helvetica"'],
+    [/^TimesNewRoman/i, '"Times New Roman"'],
+    [/^CourierNew/i, '"Courier New"'],
+    [/^AvenirNext/i, '"Avenir Next"'],
+    [/^SFPro/i, '"SF Pro Display", "SF Pro Text"'],
+    [/^UDEVGothic/i, '"UDEV Gothic", "UDEVGothic", "Osaka-Mono"'],
+    [/^HackGen/i, '"HackGen", "Osaka-Mono"'],
+    [/^Cica/i, '"Cica", "Osaka-Mono"'],
+    [/^Ricty/i, '"Ricty", "Osaka-Mono"'],
+  ];
+
+  function isMonoFont(fontName) {
+    return /menlo|monaco|courier|consolas|sfmono|sourcecodepro|firacode|jetbrains|inconsolata|udevgothic|cica|ricty|hackgen|bizud.*gothic|mono/i
+      .test(String(fontName || ""));
+  }
+
+  function isSerifFont(fontName) {
+    return /mincho|minpron|times|georgia|palatino|baskerville|garamond|cochin|serif/i
+      .test(String(fontName || ""));
+  }
+
+  function isRoundedFont(fontName) {
+    return /maru|round/i.test(String(fontName || ""));
+  }
+
+  function isCjkFont(fontName) {
+    return /hira|hiragino|yugo|yumin|noto.*(?:jp|cjk|sc|tc|kr)|meiryo|gothic|mincho|osaka|toppan|tsukushi/i
+      .test(String(fontName || ""));
+  }
+
+  function hasCjkChars(text) {
+    return /[\u3000-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(String(text || ""));
+  }
+
+  function resolveFontWeight(run) {
+    if (run?.bold) return "700";
+    const fn = String(run?.fontName || "");
+    if (/(?:bold|heavy|black|extrab|ultrab|-w[7-9]\b)/i.test(fn)) return "700";
+    if (/(?:semibold|demibold|-w[56]\b)/i.test(fn)) return "600";
+    if (/(?:medium|-w4\b)/i.test(fn)) return "500";
+    if (/(?:light|thin|ultralight|-w[12]\b)/i.test(fn)) return "300";
+    return "";
+  }
+
+  function resolveCssFamilyStack(fontName) {
+    const raw = String(fontName || "").trim();
+    const fallback = isMonoFont(raw)
+      ? MONO_FONT_STACK
+      : isSerifFont(raw)
+      ? SERIF_FONT_STACK
+      : isRoundedFont(raw)
+      ? ROUNDED_FONT_STACK
+      : SANS_FONT_STACK;
+    if (!raw) return fallback;
+
+    for (const [pattern, cssName] of POSTSCRIPT_FAMILY_MAP) {
+      if (pattern.test(raw)) return `${cssName}, ${fallback}`;
+    }
+    const baseName = raw.replace(
+      /[-_](?:Regular|Bold|Italic|Oblique|Medium|Light|Semibold|W\d+).*$/i,
+      "",
+    )
+      .replace(/PS(?:MT|BoldMT|ItalicMT)?$/i, "")
+      .replace(/[^A-Za-z0-9\s\-_]/g, "")
+      .trim();
+    return baseName ? `"${baseName}", ${fallback}` : fallback;
+  }
+
+  function buildFont(run) {
+    const baseSize = Math.max(10, Number(run?.fontSize) || 22);
+    const fontSize = run?.superscript === 1 || run?.superscript === 2
+      ? Math.max(8, Math.round(baseSize * 0.65))
+      : baseSize;
+    const fn = String(run?.fontName || "");
+    const isItalic = Boolean(run?.italic) || /(?:italic|oblique)/i.test(fn);
+    const italic = isItalic ? "italic " : "";
+    const weight = resolveFontWeight(run);
+    const weightPrefix = weight ? `${weight} ` : "";
+    const family = resolveCssFamilyStack(fn);
+    return `${italic}${weightPrefix}${fontSize}px ${family}`;
+  }
+
+  function effectiveRunFontSize(run) {
+    const base = Math.max(10, Number(run?.fontSize) || 22);
+    return run?.superscript === 1 || run?.superscript === 2
+      ? Math.max(8, Math.round(base * 0.65))
+      : base;
+  }
+
+  const PALT_OPEN_CHARS = "（「『【〔〈《";
+  const PALT_CLOSE_CHARS = "）」』】〕〉》、。";
+
+  function isPaltChar(ch) {
+    return PALT_OPEN_CHARS.includes(ch) || PALT_CLOSE_CHARS.includes(ch);
+  }
+
+  function charWidthOf(ctx, font, ch, charCache) {
+    if (!charCache) return Number(ctx.measureText(ch).width) || 0;
+    const key = `${font}\0${ch}`;
+    let w = charCache.get(key);
+    if (w === undefined) {
+      w = Number(ctx.measureText(ch).width) || 0;
+      charCache.set(key, w);
+    }
+    return w;
+  }
+
+  function measureRunText(ctx, run, text, charCache) {
+    const str = String(text || "");
+    if (!str) return 0;
+    let w = Number(ctx.measureText(str).width) || 0;
+    const chars = Array.from(str);
+    const tracking = Number(run?.tracking) || 0;
+    if (tracking !== 0) {
+      w += tracking * effectiveRunFontSize(run) * chars.length;
+    }
+    for (const ch of chars) {
+      if (isPaltChar(ch)) w -= 0.5 * charWidthOf(ctx, ctx.font, ch, charCache);
+    }
+    return w;
+  }
+
+  function nextTabStop(pos, tabs) {
+    if (Array.isArray(tabs)) {
+      let best = null;
+      for (const t of tabs) {
+        const p = Number(t?.pos);
+        if (Number.isFinite(p) && p > pos && (best === null || p < best)) best = p;
+      }
+      return best;
+    }
+    return null;
+  }
+
+  function tabAdvanceWidth(pos, tabs, defaultTabStops, fontSize) {
+    const stop = nextTabStop(pos, tabs);
+    if (stop !== null) return Math.max(0, stop - pos);
+    const interval = Number.isFinite(defaultTabStops) && defaultTabStops > 0
+      ? defaultTabStops
+      : Math.max(24, (Number(fontSize) || 24) * 3);
+    return (Math.floor(pos / interval) + 1) * interval - pos;
+  }
+
+  function measureFontMetrics(ctx, font, fontSize, hasCjk = true) {
+    const prevBaseline = ctx.textBaseline;
+    const sample = hasCjk ? "あMg" : "Mg";
+    ctx.font = font;
+
+    ctx.textBaseline = "top";
+    const mTop = ctx.measureText(sample);
+
+    ctx.textBaseline = "alphabetic";
+    const mAlpha = ctx.measureText(sample);
+    ctx.textBaseline = prevBaseline;
+
+    const topToAlpha = Number.isFinite(mTop?.alphabeticBaseline) && mTop.alphabeticBaseline < 0
+      ? -mTop.alphabeticBaseline
+      : null;
+    const ascent = topToAlpha ?? (
+      Number.isFinite(mAlpha?.fontBoundingBoxAscent) && mAlpha.fontBoundingBoxAscent > 0
+        ? mAlpha.fontBoundingBoxAscent
+        : Number.isFinite(mAlpha?.actualBoundingBoxAscent) && mAlpha.actualBoundingBoxAscent > 0
+        ? mAlpha.actualBoundingBoxAscent
+        : fontSize * 0.85
+    );
+    const descent =
+      Number.isFinite(mAlpha?.fontBoundingBoxDescent) && mAlpha.fontBoundingBoxDescent >= 0
+        ? mAlpha.fontBoundingBoxDescent
+        : Number.isFinite(mAlpha?.actualBoundingBoxDescent) && mAlpha.actualBoundingBoxDescent >= 0
+        ? mAlpha.actualBoundingBoxDescent
+        : fontSize * 0.15;
+
+    const actAsc = Number.isFinite(mAlpha?.actualBoundingBoxAscent) &&
+        mAlpha.actualBoundingBoxAscent > 0
+      ? mAlpha.actualBoundingBoxAscent
+      : ascent;
+    const actDesc = Number.isFinite(mAlpha?.actualBoundingBoxDescent) &&
+        mAlpha.actualBoundingBoxDescent >= 0
+      ? mAlpha.actualBoundingBoxDescent
+      : descent;
+    return {
+      ascent,
+      descent,
+      actualRatio: fontSize > 0 ? (actAsc + actDesc) / fontSize : 1.0,
+    };
+  }
+
+  function collectCharEntries(
+    ctx,
+    font,
+    text,
+    totalWidth,
+    charCache,
+    run,
+    tabs,
+    defaultTabStops,
+    runStartPos = 0,
+  ) {
+    const chars = Array.from(String(text || ""));
+    if (chars.length === 0) return [];
+    ctx.font = font;
+    const rawWidths = chars.map((ch) => charWidthOf(ctx, font, ch, charCache));
+    const tracking = Number(run?.tracking) || 0;
+    const trackExtra = tracking !== 0 ? tracking * effectiveRunFontSize(run) : 0;
+    const adjWidths = chars.map((ch, i) => {
+      if (ch === "\t") return 0;
+      let w = rawWidths[i];
+      if (run && isPaltChar(ch)) w *= 0.5;
+      if (trackExtra !== 0) w += trackExtra;
+      return w;
+    });
+    if (chars.some((c) => c === "\t")) {
+      let pos = Number(runStartPos) || 0;
+      const fs = run ? effectiveRunFontSize(run) : 20;
+      for (let i = 0; i < chars.length; i++) {
+        if (chars[i] === "\t") {
+          adjWidths[i] = tabAdvanceWidth(
+            pos,
+            Array.isArray(tabs) ? tabs : null,
+            Number(defaultTabStops) || 0,
+            fs,
+          );
+        }
+        pos += adjWidths[i];
+      }
+    }
+    const rawSum = adjWidths.reduce((s, w) => s + w, 0);
+    const scale = rawSum > 0 && totalWidth > 0 ? totalWidth / rawSum : 1;
+    return chars.map((ch, idx) => ({ ch, width: adjWidths[idx] * scale }));
+  }
+
+  const NO_LINE_START_RE =
+    /^[、。，．・：；？！゛゜ゝゞヽヾー’”）〕］｝〉》」』】°′″℃％‰.,!?;:)\]}]/;
+  const NO_LINE_END_RE = /^[（〔［｛〈《「『【‘“(\[{]/;
+
+  function tokenizeRunText(text) {
+    const tokens = [];
+    const str = String(text || "");
+    let i = 0;
+    while (i < str.length) {
+      const ch = str[i];
+      if (ch === "\u2028" || ch === "\r") {
+        tokens.push({ text: ch, isBreak: true });
+        i++;
+      } else if (ch === "\t") {
+        tokens.push({ text: ch, isTab: true });
+        i++;
+      } else if (ch === " ") {
+        tokens.push({ text: ch, isSpace: true });
+        i++;
+      } else if (/[A-Za-z0-9_'".,!?;:\-/]/.test(ch)) {
+        let j = i + 1;
+        while (j < str.length && /[A-Za-z0-9_'".,!?;:\-]/.test(str[j])) {
+          j++;
+        }
+        tokens.push({ text: str.slice(i, j), isWord: j - i > 1 });
+        i = j;
+      } else {
+        tokens.push({ text: ch });
+        i++;
+      }
+    }
+    return tokens;
+  }
+
+  function wrapStyledParagraph(ctx, para, maxWidth, fallbackFontSize = 24, charCache = new Map()) {
+    const baseRuns = para.runs || [];
+    const defaultFs = Math.max(10, Number(para.fontSize) || Number(fallbackFontSize) || 24);
+    if (baseRuns.length === 0) {
+      return [{ runs: [], width: 0, maxFontSize: defaultFs, lineIndexInPara: 0 }];
+    }
+
+    const runs = para.listMarker
+      ? [
+        {
+          ...baseRuns[0],
+          text: para.listMarker,
+          color: para.listMarkerColor || baseRuns[0].color,
+          fontName: para.listMarkerFontName || baseRuns[0].fontName,
+          underline: false,
+          strikethru: false,
+          backgroundColor: null,
+          isListMarker: true,
+        },
+        ...baseRuns,
+      ]
+      : baseRuns;
+
+    const firstLineIndent = Math.max(0, Number(para.firstLineIndent) || 0);
+    const leftIndent = Math.max(0, Number(para.leftIndent) || 0);
+    const rightIndent = Math.max(0, Number(para.rightIndent) || 0);
+    const lineMaxWidth = (lineIdx) => {
+      const indent = lineIdx === 0 ? firstLineIndent : leftIndent;
+      return Math.max(20, maxWidth - indent - rightIndent);
+    };
+
+    const lines = [];
+    let currentLineRuns = [];
+    let currentLineWidth = 0;
+    let currentMaxFs = 0;
+
+    const paraTabs = Array.isArray(para.tabs) ? para.tabs : null;
+    const paraDefaultTab = Number(para.defaultTabStops) || 0;
+
+    const pushCurrentLine = () => {
+      lines.push({
+        runs: currentLineRuns,
+        width: currentLineWidth,
+        maxFontSize: currentMaxFs || defaultFs,
+        lineIndexInPara: lines.length,
+        tabs: paraTabs,
+        defaultTabStops: paraDefaultTab,
+      });
+      currentLineRuns = [];
+      currentLineWidth = 0;
+      currentMaxFs = 0;
+    };
+
+    const appendPiece = (run, font, runFs, text, width) => {
+      const last = currentLineRuns[currentLineRuns.length - 1];
+      if (last && last.font === font && last._runRef === run) {
+        last.text += text;
+        last.width += width;
+      } else {
+        currentLineRuns.push({ ...run, _runRef: run, text, font, width });
+      }
+      currentLineWidth += width;
+      currentMaxFs = Math.max(currentMaxFs, runFs);
+    };
+
+    for (const run of runs) {
+      const font = buildFont(run);
+      ctx.font = font;
+      const runFs = Math.max(10, Number(run.fontSize) || defaultFs);
+      const tokens = tokenizeRunText(run.text);
+
+      for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
+        const tok = tokens[tIdx];
+        if (tok.isBreak) {
+          pushCurrentLine();
+          continue;
+        }
+
+        if (tok.isTab) {
+          let tabAdv = tabAdvanceWidth(currentLineWidth, paraTabs, paraDefaultTab, runFs);
+          if (
+            currentLineWidth + tabAdv > lineMaxWidth(lines.length) &&
+            currentLineRuns.length > 0
+          ) {
+            pushCurrentLine();
+            tabAdv = tabAdvanceWidth(0, paraTabs, paraDefaultTab, runFs);
+          }
+          appendPiece(run, font, runFs, tok.text, tabAdv);
+          continue;
+        }
+
+        const tokW = measureRunText(ctx, run, tok.text, charCache);
+        const maxW = lineMaxWidth(lines.length);
+
+        if ((currentLineWidth + tokW) > maxW && currentLineRuns.length > 0) {
+          if (tok.isSpace) {
+            pushCurrentLine();
+            continue;
+          }
+
+          let carriedText = "";
+          let carriedRun = null;
+          if (NO_LINE_START_RE.test(tok.text) && currentLineRuns.length > 0) {
+            const lastRun = currentLineRuns[currentLineRuns.length - 1];
+            if (lastRun.text.length > 1 && !NO_LINE_START_RE.test(lastRun.text.slice(-1))) {
+              const popped = lastRun.text.slice(-1);
+              lastRun.text = lastRun.text.slice(0, -1);
+              ctx.font = lastRun.font;
+              const newW = measureRunText(ctx, lastRun, lastRun.text, charCache);
+              currentLineWidth -= lastRun.width - newW;
+              lastRun.width = newW;
+              carriedText = popped;
+              carriedRun = lastRun;
+              ctx.font = font;
+            }
+          }
+
+          pushCurrentLine();
+          if (carriedText && carriedRun) {
+            ctx.font = carriedRun.font;
+            const cw = measureRunText(ctx, carriedRun, carriedText, charCache);
+            appendPiece(
+              carriedRun._runRef || carriedRun,
+              carriedRun.font,
+              carriedRun.fontSize || runFs,
+              carriedText,
+              cw,
+            );
+            ctx.font = font;
+          }
+        }
+
+        if (tok.isWord && tokW > lineMaxWidth(lines.length) && currentLineRuns.length === 0) {
+          let seg = "";
+          for (const ch of tok.text) {
+            const nextSeg = seg + ch;
+            const segW = measureRunText(ctx, run, nextSeg, charCache);
+            if (segW > lineMaxWidth(lines.length) && seg.length > 0) {
+              appendPiece(run, font, runFs, seg, measureRunText(ctx, run, seg, charCache));
+              pushCurrentLine();
+              seg = ch;
+            } else {
+              seg = nextSeg;
+            }
+          }
+          if (seg) {
+            appendPiece(run, font, runFs, seg, measureRunText(ctx, run, seg, charCache));
+          }
+          continue;
+        }
+
+        if (
+          NO_LINE_END_RE.test(tok.text) &&
+          tIdx + 1 < tokens.length &&
+          currentLineRuns.length > 0
+        ) {
+          const nextTok = tokens[tIdx + 1];
+          const nextW = nextTok.isBreak
+            ? 0
+            : nextTok.isTab
+            ? tabAdvanceWidth(currentLineWidth + tokW, paraTabs, paraDefaultTab, runFs)
+            : measureRunText(ctx, run, nextTok.text, charCache);
+          if (currentLineWidth + tokW + nextW > lineMaxWidth(lines.length)) {
+            pushCurrentLine();
+          }
+        }
+
+        appendPiece(run, font, runFs, tok.text, tokW);
+      }
+    }
+
+    if (currentLineRuns.length > 0 || lines.length === 0) {
+      pushCurrentLine();
+    }
+    return lines;
+  }
+
+  function resolveLineSpacingMetrics(ctx, para, line, fallbackFontSize) {
+    const runs = line.runs || [];
+    const lineText = runs.map((r) => r.text || "").join("");
+    const hasCjk = hasCjkChars(lineText);
+    const hasMono = runs.length > 0
+      ? runs.some((r) => isMonoFont(r?.fontName))
+      : isMonoFont(para.fontName);
+    const hasCjkFont = runs.length > 0
+      ? runs.some((r) => isCjkFont(r?.fontName) && !isMonoFont(r?.fontName))
+      : isCjkFont(para.fontName) && !isMonoFont(para.fontName);
+    const hasCjkMono = runs.length > 0
+      ? runs.some((r) => isCjkFont(r?.fontName) && isMonoFont(r?.fontName))
+      : isCjkFont(para.fontName) && isMonoFont(para.fontName);
+    const maxFs = Math.max(
+      10,
+      Number(line.maxFontSize) || Number(para.fontSize) || fallbackFontSize,
+    );
+
+    let lineAscent = 0;
+    let lineDescent = 0;
+    for (const run of runs) {
+      if (!run.text) continue;
+      const fs = Math.max(10, Number(run.fontSize) || maxFs);
+      const m = measureFontMetrics(ctx, run.font, fs, hasCjk || hasCjkFont);
+      lineAscent = Math.max(lineAscent, m.ascent);
+      lineDescent = Math.max(lineDescent, m.descent);
+    }
+    if (lineAscent <= 0) {
+      const fallbackFont = runs[0]?.font ||
+        buildFont({ fontSize: maxFs, fontName: para.fontName });
+      const m = measureFontMetrics(ctx, fallbackFont, maxFs, hasCjk || hasCjkFont);
+      lineAscent = m.ascent > 0 ? m.ascent : maxFs * 0.85;
+      lineDescent = m.descent >= 0 ? m.descent : maxFs * 0.15;
+    }
+
+    const minBaseRatio = hasMono ? 1.19 : hasCjkFont ? 1.0 : 1.18;
+    const baseAscDesc = Math.max(lineAscent + lineDescent, maxFs * minBaseRatio);
+    const leadingPx = hasCjkFont
+      ? maxFs * 0.5
+      : hasCjk && !hasCjkMono
+      ? Math.max(0, maxFs * 0.5 - Math.max(0, lineDescent - maxFs * 0.12))
+      : 0;
+
+    const ls = para.lineSpacing;
+    const mode = Number.isFinite(ls?.mode) ? Number(ls.mode) : 0;
+    const rawAmt = Number.isFinite(ls?.amount)
+      ? Number(ls.amount)
+      : Number.isFinite(para.lineHeight) && Number(para.lineHeight) > 0
+      ? Number(para.lineHeight)
+      : 1.2;
+
+    const naturalH = baseAscDesc + leadingPx;
+    let lineHeightPx = naturalH;
+    let extraAboveBaseline = 0;
+
+    if (mode === 1) {
+      lineHeightPx = Math.max(naturalH, rawAmt);
+      extraAboveBaseline = Math.max(0, lineHeightPx - naturalH);
+    } else if (mode === 2) {
+      lineHeightPx = rawAmt > 0 ? rawAmt : naturalH;
+      extraAboveBaseline = lineHeightPx - naturalH;
+    } else if (mode === 3) {
+      lineHeightPx = rawAmt > 0 ? Math.min(naturalH, rawAmt) : naturalH;
+      extraAboveBaseline = lineHeightPx - naturalH;
+    } else if (mode === 4) {
+      lineHeightPx = naturalH + Math.max(0, rawAmt);
+      extraAboveBaseline = 0;
+    } else {
+      const mult = rawAmt > 0 ? rawAmt : 1.0;
+      const scaledBase = baseAscDesc * mult;
+      extraAboveBaseline = Math.max(0, scaledBase - baseAscDesc);
+      lineHeightPx = Math.max(maxFs * 0.5, scaledBase + leadingPx);
+    }
+
+    return {
+      hasCjk,
+      lineAscent,
+      lineDescent,
+      extraAboveBaseline,
+      lineHeightPx,
+    };
+  }
+
+  function computeColumnGeometry(columns, contentLeft, contentW) {
+    if (!columns || !Number.isFinite(contentW) || contentW <= 0) return null;
+    let cols = null;
+    if (columns.mode === "equal") {
+      const count = Math.max(1, Math.round(Number(columns.count) || 1));
+      if (count < 2) return null;
+      const gap = Math.max(0, Number(columns.gap) || 0);
+      const colW = (contentW - gap * (count - 1)) / count;
+      if (colW < 20) return null;
+      cols = Array.from({ length: count }, (_, i) => ({
+        x: contentLeft + i * (colW + gap),
+        width: colW,
+      }));
+    } else if (columns.mode === "nonEqual") {
+      const following = Array.isArray(columns.following) ? columns.following : [];
+      if (following.length === 0) return null;
+      const widths = [Number(columns.first) || 0, ...following.map((f) => Number(f?.width) || 0)];
+      const gaps = following.map((f) => Math.max(0, Number(f?.gap) || 0));
+      if (widths.some((w) => w < 20)) return null;
+      const total = widths.reduce((s, w) => s + w, 0) + gaps.reduce((s, g) => s + g, 0);
+      const scale = total > contentW && total > 0 ? contentW / total : 1;
+      cols = [];
+      let x = contentLeft;
+      for (let i = 0; i < widths.length; i++) {
+        cols.push({ x, width: widths[i] * scale });
+        x += widths[i] * scale + (i < gaps.length ? gaps[i] * scale : 0);
+      }
+    }
+    if (!cols || cols.length < 2) return null;
+    return { columns: cols };
+  }
+
+  function assignColumnsToLines(columns, lines, columnHeight) {
+    const colCount = columns.length;
+    const colOf = new Array(lines.length).fill(0);
+    const paraGap = (line, prevY, prevLh) => Math.max(0, line.yOffset - prevY - prevLh);
+    let prevY = 0;
+    let prevLh = 0;
+    if (columnHeight === null) {
+      const per = Math.max(1, Math.ceil(lines.length / colCount));
+      for (let i = 0; i < lines.length; i++) {
+        colOf[i] = Math.min(colCount - 1, Math.floor(i / per));
+      }
+    } else {
+      let colIdx = 0;
+      let colUsed = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const gap = paraGap(line, prevY, prevLh);
+        if (
+          colIdx < colCount - 1 &&
+          colUsed > 0 &&
+          colUsed + gap + line.lineHeightPx > columnHeight
+        ) {
+          colIdx++;
+          colUsed = line.lineHeightPx;
+        } else {
+          colUsed += gap + line.lineHeightPx;
+        }
+        colOf[i] = colIdx;
+        prevY = line.yOffset;
+        prevLh = line.lineHeightPx;
+      }
+    }
+    const colYs = new Array(colCount).fill(0);
+    prevY = 0;
+    prevLh = 0;
+    let lastCol = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const c = colOf[i];
+      const gap = paraGap(line, prevY, prevLh);
+      line.column = c;
+      if (c !== lastCol) {
+        line.columnYOffset = 0;
+        colYs[c] = line.lineHeightPx;
+      } else {
+        colYs[c] += gap;
+        line.columnYOffset = colYs[c];
+        colYs[c] += line.lineHeightPx;
+      }
+      prevY = line.yOffset;
+      prevLh = line.lineHeightPx;
+      lastCol = c;
+    }
+    return colYs;
+  }
+
+  function drawStyledLineRuns(
+    ctx,
+    line,
+    lineStartX,
+    baselineY,
+    textLines,
+    charCache,
+    lineTransform = null,
+  ) {
+    const pdfRuns = [];
+    let curX = lineStartX;
+    const { lineAscent, lineDescent } = line;
+    for (const run of line.runs || []) {
+      if (!run.text) continue;
+      if (run.backgroundColor) {
+        ctx.fillStyle = run.backgroundColor;
+        ctx.fillRect(
+          curX,
+          baselineY - lineAscent,
+          run.width + 1,
+          Math.max((line.maxFontSize || 24) * 1.15, lineAscent + lineDescent),
+        );
+      }
+      ctx.font = run.font;
+      const fillColor = String(run.color || "#000000");
+      const baseFs = Math.max(10, Number(run.fontSize) || 20);
+      const fs = run.superscript === 1 || run.superscript === 2
+        ? Math.max(8, Math.round(baseFs * 0.65))
+        : baseFs;
+      const baselineShift = Number(run.baselineShift) || 0;
+      const runBaselineY = (run.superscript === 1
+        ? baselineY - baseFs * 0.35
+        : run.superscript === 2
+        ? baselineY + baseFs * 0.2
+        : baselineY) - baselineShift;
+      ctx.fillStyle = fillColor;
+      if (run.textShadow) {
+        applyCanvasShadow(ctx, run.textShadow);
+      }
+      const tracking = Number(run.tracking) || 0;
+      const runText = String(run.text);
+      const hasTab = runText.indexOf("\t") >= 0;
+      const hasPalt = Array.from(runText).some((ch) =>
+        isPaltChar(ch)
+      );
+      const lineTabs = Array.isArray(line.tabs) ? line.tabs : null;
+      const lineDefaultTab = Number(line.defaultTabStops) || 0;
+      const runStartPos = curX - lineStartX;
+      const charEntries = (tracking !== 0 || hasTab || hasPalt || textLines)
+        ? collectCharEntries(
+          ctx,
+          run.font,
+          runText,
+          run.width,
+          charCache,
+          run,
+          lineTabs,
+          lineDefaultTab,
+          runStartPos,
+        )
+        : null;
+      if (!charEntries) {
+        ctx.fillText(runText, curX, runBaselineY);
+        if (
+          run.textStroke?.color && run.textStroke?.width > 0 && typeof ctx.strokeText === "function"
+        ) {
+          ctx.strokeStyle = run.textStroke.color;
+          ctx.lineWidth = run.textStroke.width;
+          ctx.strokeText(runText, curX, runBaselineY);
+        }
+      } else {
+        const strokeRun = run.textStroke?.color && run.textStroke?.width > 0 &&
+          typeof ctx.strokeText === "function";
+        if (strokeRun) {
+          ctx.strokeStyle = run.textStroke.color;
+          ctx.lineWidth = run.textStroke.width;
+        }
+        let penX = curX;
+        let segStart = 0;
+        const drawSeg = (from, to) => {
+          if (to <= from) return;
+          const segText = charEntries.slice(from, to).map((e) => e.ch).join("");
+          ctx.fillText(segText, penX, runBaselineY);
+          if (strokeRun) ctx.strokeText(segText, penX, runBaselineY);
+        };
+        const flushSeg = (to) => {
+          drawSeg(segStart, to);
+          for (let k = segStart; k < to; k++) penX += charEntries[k].width;
+          segStart = to;
+        };
+        for (let i = 0; i < charEntries.length; i++) {
+          const ch = charEntries[i].ch;
+          if (ch === "\t") {
+            flushSeg(i);
+            penX += charEntries[i].width;
+            segStart = i + 1;
+            continue;
+          }
+          if (PALT_OPEN_CHARS.includes(ch)) {
+            flushSeg(i);
+            const trimmedLeft = charEntries[i].width;
+            ctx.fillText(ch, penX - trimmedLeft, runBaselineY);
+            if (strokeRun) ctx.strokeText(ch, penX - trimmedLeft, runBaselineY);
+            penX += trimmedLeft;
+            segStart = i + 1;
+            continue;
+          }
+          const mustBreak = tracking !== 0 || isPaltChar(ch);
+          if (mustBreak || i === charEntries.length - 1) {
+            drawSeg(segStart, i + 1);
+            for (let k = segStart; k <= i; k++) penX += charEntries[k].width;
+            segStart = i + 1;
+          }
+        }
+      }
+      if (run.textShadow) clearCanvasShadow(ctx);
+
+      if (textLines && run.text.length > 0) {
+        pdfRuns.push({
+          text: run.text,
+          fontSize: fs,
+          isMono: isMonoFont(run.fontName),
+          width: run.width,
+          chars: charEntries ||
+            collectCharEntries(
+              ctx,
+              run.font,
+              runText,
+              run.width,
+              charCache,
+              run,
+              lineTabs,
+              lineDefaultTab,
+              runStartPos,
+            ),
+        });
+      }
+
+      if (run.underline) {
+        ctx.strokeStyle = run.underlineColor || fillColor;
+        ctx.lineWidth = Number(run.underlineWidth) > 0
+          ? Number(run.underlineWidth)
+          : Math.max(1, fs * 0.06);
+        ctx.beginPath();
+        ctx.moveTo(curX, runBaselineY + Math.max(2, lineDescent * 0.45));
+        ctx.lineTo(curX + run.width, runBaselineY + Math.max(2, lineDescent * 0.45));
+        ctx.stroke();
+      }
+      if (run.strikethru) {
+        ctx.strokeStyle = run.strikethruColor || fillColor;
+        ctx.lineWidth = Number(run.strikethruWidth) > 0
+          ? Number(run.strikethruWidth)
+          : Math.max(1.5, fs * 0.07);
+        ctx.beginPath();
+        ctx.moveTo(curX, runBaselineY - lineAscent * 0.36);
+        ctx.lineTo(curX + run.width, runBaselineY - lineAscent * 0.36);
+        ctx.stroke();
+      }
+      curX += run.width;
+    }
+
+    if (textLines && pdfRuns.some((r) => r.text.trim().length > 0)) {
+      const entry = {
+        x: lineStartX,
+        y: baselineY,
+        fontSize: pdfRuns[0].fontSize,
+        runs: pdfRuns,
+      };
+      if (lineTransform && lineTransform.angleDeg) {
+        const rotated = rotatePointAround(
+          lineStartX,
+          baselineY,
+          lineTransform.cx,
+          lineTransform.cy,
+          lineTransform.angleDeg,
+        );
+        entry.x = rotated.x;
+        entry.y = rotated.y;
+        entry.angle = lineTransform.angleDeg;
+      }
+      textLines.push(entry);
+    }
+  }
+
+  function drawRichTextItem(
+    ctx,
+    block,
+    sceneW,
+    _sceneH,
+    textLines = null,
+    charCache = new Map(),
+  ) {
+    const pad = block.padding || { top: 4, right: 4, bottom: 4, left: 4 };
+    const align = block.align || "left";
+    const blockFallbackFs = Math.max(10, Number(block.fontSize) || 24);
+    const paragraphs = block.paragraphs?.length ? block.paragraphs : [{
+      align,
+      lineHeight: block.lineHeight || 1.25,
+      lineSpacing: block.lineSpacing || null,
+      spaceBefore: 0,
+      spaceAfter: 0,
+      fontSize: blockFallbackFs,
+      runs: [{
+        text: String(block.plainText || block.text || ""),
+        fontSize: blockFallbackFs,
+        color: block.color || "#000000",
+        bold: block.bold,
+        italic: block.italic,
+      }],
+    }];
+
+    const boxLeft = Number(block.resolvedX ?? block.x) || 0;
+    const boxTop = Number(block.resolvedY ?? block.y) || 0;
+    const rawW = Number(block.width) || 200;
+    const rawH = Number(block.height) || 48;
+    const isAutoWidthBox = Number(block.geomWidth || 0) === 0;
+    const hasExplicitHeight = Number(block.geomHeight || 0) > 0 || Boolean(block.hasExplicitBox);
+
+    let wrapWidth = isAutoWidthBox
+      ? Number.POSITIVE_INFINITY
+      : Math.max(20, rawW - pad.left - pad.right);
+
+    const columnGeom = isAutoWidthBox
+      ? null
+      : computeColumnGeometry(block.columns, boxLeft + pad.left, wrapWidth);
+    if (columnGeom) {
+      wrapWidth = Math.min(...columnGeom.columns.map((c) => c.width));
+    }
+
+    if (!columnGeom) {
+      const isHeaderTitle = !String(block.plainText || "").includes("\n") &&
+        boxTop < 90 &&
+        align === "left" &&
+        wrapWidth > 400;
+      if (isHeaderTitle && paragraphs.length === 1) {
+        const headerLimit = Math.max(400, sceneW - block.x - pad.left - 64);
+        wrapWidth = Math.min(wrapWidth, headerLimit);
+      }
+    }
+
+    const layoutParagraphs = (scaleFactor) => {
+      const out = [];
+      let yOff = 0;
+      let prevAfter = 0;
+      let firstSeen = false;
+      for (const para of paragraphs) {
+        const scaledPara = scaleFactor < 1
+          ? {
+            ...para,
+            fontSize: Math.max(
+              10,
+              Math.round((Number(para.fontSize) || blockFallbackFs) * scaleFactor),
+            ),
+            runs: (para.runs || []).map((r) => ({
+              ...r,
+              fontSize: Math.max(10, Math.round((Number(r.fontSize) || 24) * scaleFactor)),
+            })),
+          }
+          : para;
+        if (firstSeen) {
+          yOff += Math.max(prevAfter, Math.max(0, Number(para.spaceBefore) || 0));
+        }
+        firstSeen = true;
+        prevAfter = Math.max(0, Number(para.spaceAfter) || 0);
+
+        const lines = wrapStyledParagraph(ctx, scaledPara, wrapWidth, blockFallbackFs, charCache);
+        const firstIndent = Math.max(0, Number(para.firstLineIndent) || 0);
+        const leftIndent = Math.max(0, Number(para.leftIndent) || 0);
+        const rightIndent = Math.max(0, Number(para.rightIndent) || 0);
+        for (const line of lines) {
+          const metrics = resolveLineSpacingMetrics(ctx, scaledPara, line, blockFallbackFs);
+          out.push({
+            ...line,
+            ...metrics,
+            yOffset: yOff,
+            align: para.align || align,
+            paraFillColor: para.paraFillColor || null,
+            indentLeft: line.lineIndexInPara === 0 ? firstIndent : leftIndent,
+            indentRight: rightIndent,
+          });
+          yOff += metrics.lineHeightPx;
+        }
+      }
+      return out;
+    };
+
+    let wrappedLines = layoutParagraphs(1);
+    if (wrappedLines.length === 0) return;
+
+    let columnInkHeights = null;
+    if (block.shrinkToFit && hasExplicitHeight) {
+      const contentH = Math.max(0, rawH - pad.top - pad.bottom);
+      const calcInkH = (ls) => {
+        const f = ls[0];
+        const l = ls[ls.length - 1];
+        return Math.max(
+          0,
+          l.yOffset + l.extraAboveBaseline + l.lineAscent + l.lineDescent - f.extraAboveBaseline,
+        );
+      };
+      const overflows = (ls) => {
+        if (columnGeom) {
+          const ys = assignColumnsToLines(columnGeom.columns, ls, contentH);
+          columnInkHeights = ys;
+          return Math.max(0, ...ys) > contentH;
+        }
+        return calcInkH(ls) > contentH;
+      };
+      let s = 1;
+      while (s > 0.4 && overflows(wrappedLines)) {
+        s = Math.max(0.4, s - 0.1);
+        wrappedLines = layoutParagraphs(s);
+      }
+      if (columnGeom) {
+        columnInkHeights = assignColumnsToLines(columnGeom.columns, wrappedLines, contentH);
+      }
+    } else if (columnGeom) {
+      const columnHeight = hasExplicitHeight ? Math.max(0, rawH - pad.top - pad.bottom) : null;
+      columnInkHeights = assignColumnsToLines(columnGeom.columns, wrappedLines, columnHeight);
+    }
+
+    const firstLine = wrappedLines[0];
+    const lastLine = wrappedLines[wrappedLines.length - 1];
+    const inkTopOffset = firstLine.extraAboveBaseline;
+    const inkBottom = lastLine.yOffset + lastLine.extraAboveBaseline + lastLine.lineAscent +
+      lastLine.lineDescent;
+    const inkHeight = Math.max(0, inkBottom - inkTopOffset);
+    const maxLineW = Math.max(0, ...wrappedLines.map((l) => l.width));
+    const effectiveW = isAutoWidthBox ? maxLineW + pad.left + pad.right : rawW;
+    const effectiveLeft = isAutoWidthBox && align === "center"
+      ? block.x - effectiveW / 2
+      : isAutoWidthBox && align === "right"
+      ? block.x - effectiveW
+      : isAutoWidthBox
+      ? block.x
+      : boxLeft;
+
+    let startY = boxTop + pad.top;
+    if (hasExplicitHeight) {
+      const contentH = Math.max(0, rawH - pad.top - pad.bottom);
+      if (block.verticalAlign === "middle") {
+        startY = boxTop + pad.top + Math.max(0, (contentH - inkHeight) / 2) - inkTopOffset;
+      } else if (block.verticalAlign === "bottom") {
+        startY = boxTop + pad.top + Math.max(0, contentH - inkBottom);
+      }
+    }
+
+    let columnStartYs = null;
+    if (columnGeom) {
+      const contentH = hasExplicitHeight ? Math.max(0, rawH - pad.top - pad.bottom) : 0;
+      columnStartYs = columnGeom.columns.map((_c, c) => {
+        if (!hasExplicitHeight) return boxTop + pad.top;
+        const colInkH = columnInkHeights[c] || 0;
+        if (block.verticalAlign === "middle") {
+          return boxTop + pad.top + Math.max(0, (contentH - colInkH) / 2);
+        }
+        if (block.verticalAlign === "bottom") {
+          return boxTop + pad.top + Math.max(0, contentH - colInkH);
+        }
+        return boxTop + pad.top;
+      });
+    }
+
+    const frameX = isAutoWidthBox ? effectiveLeft : boxLeft;
+    const frameW = isAutoWidthBox ? effectiveW : rawW;
+
+    withBoxFrame(
+      ctx,
+      {
+        x: frameX,
+        y: boxTop,
+        width: frameW,
+        height: rawH,
+        angle: block.angle,
+        ownOpacity: block.opacity,
+        inheritedOpacity: block.inheritedOpacity,
+        clipRect: block.hasExplicitBox
+          ? { x: boxLeft, y: boxTop, width: rawW, height: rawH }
+          : null,
+      },
+      ({ lineTransform }) => {
+        if (block.boxShapeStyle) {
+          const bs = block.boxShapeStyle;
+          const boxW = isAutoWidthBox ? effectiveW : rawW;
+          const boxH = Math.max(
+            Number(block.naturalHeight) || 0,
+            inkHeight + pad.top + pad.bottom,
+          );
+          const shapeTop = startY - pad.top;
+          const boxFill = buildCanvasFillStyle(ctx, bs, effectiveLeft, shapeTop, boxW, boxH);
+          if (boxFill) {
+            ctx.fillStyle = boxFill;
+            ctx.fillRect(effectiveLeft, shapeTop, boxW, boxH);
+          }
+          if (Number(bs.strokeWidth) > 0 && bs.strokeColor) {
+            ctx.strokeStyle = bs.strokeColor;
+            ctx.lineWidth = Number(bs.strokeWidth);
+            ctx.strokeRect(effectiveLeft, shapeTop, boxW, boxH);
+          }
+        }
+
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+
+        for (const line of wrappedLines) {
+          const colIdx = columnGeom ? line.column || 0 : -1;
+          const col = colIdx >= 0 ? columnGeom.columns[colIdx] : null;
+          const curY = col
+            ? columnStartYs[colIdx] + (line.columnYOffset || 0)
+            : startY + line.yOffset;
+          const lineAlign = line.align || align;
+          const baseLeft = col ? col.x : effectiveLeft + pad.left;
+          const baseWidth = col ? col.width : effectiveW - pad.left - pad.right;
+          const contentLeft = baseLeft + (line.indentLeft || 0);
+          const contentW = Math.max(
+            20,
+            baseWidth - (line.indentLeft || 0) - (line.indentRight || 0),
+          );
+          let curX = contentLeft;
+          if (lineAlign === "center") {
+            curX = contentLeft + (contentW - line.width) / 2;
+          } else if (lineAlign === "right") {
+            curX = contentLeft + contentW - line.width;
+          }
+
+          const lineStartX = curX;
+          const { lineAscent, extraAboveBaseline } = line;
+          const baselineY = curY + lineAscent + extraAboveBaseline;
+          if (line.paraFillColor) {
+            ctx.fillStyle = line.paraFillColor;
+            ctx.fillRect(contentLeft, curY, contentW, line.lineHeightPx);
+          }
+
+          drawStyledLineRuns(
+            ctx,
+            line,
+            lineStartX,
+            baselineY,
+            textLines,
+            charCache,
+            lineTransform,
+          );
+        }
+      },
+    );
+  }
+
+  renderer.text = {
+    SANS_FONT_STACK,
+    SERIF_FONT_STACK,
+    ROUNDED_FONT_STACK,
+    MONO_FONT_STACK,
+    isMonoFont,
+    buildFont,
+    wrapStyledParagraph,
+    resolveLineSpacingMetrics,
+    computeColumnGeometry,
+    assignColumnsToLines,
+    drawStyledLineRuns,
+    drawRichTextItem,
+  };
+})();

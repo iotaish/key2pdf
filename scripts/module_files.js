@@ -11,6 +11,11 @@ export const MODULE_FILES = [
   "src/extractor/table_extractor.js",
   "src/extractor/chart_extractor.js",
   "src/rich_keynote_extractor.js",
+  "src/renderer/box_context.js",
+  "src/renderer/text_layout.js",
+  "src/renderer/shape_renderer.js",
+  "src/renderer/table_renderer.js",
+  "src/renderer/chart_renderer.js",
   "src/canvas_renderer.js",
   "src/index.js",
 ];

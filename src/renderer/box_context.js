@@ -1,0 +1,281 @@
+// src/renderer/box_context.js — 共通ボックスモデル (不透明度/回転/反転/クリップ)・塗りと線スタイル・反射ペイント
+
+(() => {
+  const root = globalThis.Key2Pdf ?? (globalThis.Key2Pdf = {});
+  const renderer = root._renderer ?? (root._renderer = {});
+  const { effectiveOpacity, toCanvasRadians } = root._shared.geometry;
+
+  /**
+   * 描画要素の共通座標変換・不透明度・クリップフレームを適用し、完了時に復元する
+   * @param {object} ctx
+   * @param {{
+   *   x?: number,
+   *   y?: number,
+   *   width?: number,
+   *   height?: number,
+   *   angle?: number,
+   *   ownOpacity?: number,
+   *   inheritedOpacity?: number,
+   *   flipX?: boolean,
+   *   flipY?: boolean,
+   *   clipRect?: { x: number, y: number, width: number, height: number } | null,
+   *   pivotX?: number,
+   *   pivotY?: number,
+   * }} opts
+   * @param {(frame: { opacity: number, angleDeg: number, cx: number, cy: number, lineTransform: { angleDeg: number, cx: number, cy: number } | null }) => unknown} fn
+   */
+  function withBoxFrame(ctx, opts, fn) {
+    const x = Number(opts?.x) || 0;
+    const y = Number(opts?.y) || 0;
+    const width = Number(opts?.width) || 0;
+    const height = Number(opts?.height) || 0;
+    const angleDeg = Number(opts?.angle) || 0;
+    const cx = opts?.pivotX ?? (x + width / 2);
+    const cy = opts?.pivotY ?? (y + height / 2);
+    const opacity = effectiveOpacity(opts?.ownOpacity ?? 1, opts?.inheritedOpacity ?? 1);
+    const lineTransform = angleDeg ? { angleDeg, cx, cy } : null;
+    const prevAlpha = ctx.globalAlpha;
+
+    ctx.save();
+    if (opacity < 1) {
+      ctx.globalAlpha = opacity;
+    }
+    if (angleDeg) {
+      ctx.translate(cx, cy);
+      ctx.rotate(toCanvasRadians(angleDeg));
+      ctx.translate(-cx, -cy);
+    }
+    if (opts?.flipX || opts?.flipY) {
+      ctx.translate(cx, cy);
+      ctx.scale(opts.flipX ? -1 : 1, opts.flipY ? -1 : 1);
+      ctx.translate(-cx, -cy);
+    }
+    if (opts?.clipRect) {
+      const cr = opts.clipRect;
+      ctx.beginPath();
+      ctx.rect(cr.x, cr.y, cr.width, cr.height);
+      ctx.clip();
+    }
+    try {
+      return fn({ opacity, angleDeg, cx, cy, lineTransform });
+    } finally {
+      ctx.globalAlpha = prevAlpha;
+      ctx.restore();
+    }
+  }
+
+  function multiplyColorAlpha(color, factor) {
+    if (!Number.isFinite(factor) || factor >= 1) return color;
+    const m = String(color || "").match(
+      /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i,
+    );
+    if (!m) return color;
+    const a = (m[4] !== undefined ? Number(m[4]) : 1) * Math.max(0, factor);
+    return `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${Number(a.toFixed(3))})`;
+  }
+
+  function applyCanvasShadow(ctx, shadow) {
+    if (!shadow) return;
+    const rad = (-(Number(shadow.angle) || 0) * Math.PI) / 180;
+    const off = Number(shadow.offset) || 0;
+    ctx.shadowColor = shadow.color || "rgba(0, 0, 0, 0.35)";
+    ctx.shadowBlur = Math.max(0, Number(shadow.radius) || 0);
+    ctx.shadowOffsetX = Math.cos(rad) * off;
+    ctx.shadowOffsetY = Math.sin(rad) * off;
+  }
+
+  function clearCanvasShadow(ctx) {
+    ctx.shadowColor = "transparent";
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+  }
+
+  /**
+   * smartStroke (TSD.SmartStrokeArchive) の strokeName から決定的なブラシ風 dash パターンを生成する
+   * @param {object} style
+   * @returns {number[] | null}
+   */
+  function smartStrokeDashPattern(style) {
+    const ss = style?.smartStroke;
+    if (!ss || typeof ss !== "object") return null;
+    const name = typeof ss.strokeName === "string" ? ss.strokeName : "";
+    if (!name) return null;
+    let hash = 2166136261 >>> 0;
+    for (let i = 0; i < name.length; i++) {
+      hash ^= name.charCodeAt(i);
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    const w = Math.max(1, Number(style.strokeWidth) || 1);
+    const unit = Math.max(2, w * 0.8);
+    const on = unit * (0.55 + (hash % 45) / 100);
+    const off = unit * (0.2 + ((hash >>> 7) % 55) / 100);
+    const seed = Number.isFinite(ss.randomSeed) ? Math.abs(Number(ss.randomSeed)) : 0;
+    const phase = seed % 7;
+    return [Number((on + phase).toFixed(3)), Number(off.toFixed(3))];
+  }
+
+  /**
+   * 実効 dash パターンを解決する (明示 dashPattern を優先、無ければ smartStroke ブラシ)
+   * @param {object} style
+   * @returns {number[] | null}
+   */
+  function resolveStrokeDash(style) {
+    if (Array.isArray(style?.dashPattern) && style.dashPattern.some((n) => Number(n) > 0)) {
+      return style.dashPattern.filter((n) => Number(n) > 0).map(Number);
+    }
+    return smartStrokeDashPattern(style);
+  }
+
+  /**
+   * ストロークスタイル (色・太さ・キャップ・ジョイン・マイターリミット・破線) を ctx へ適用する
+   * @param {object} ctx
+   * @param {object} style
+   * @param {number} [overrideWidth]
+   * @param {string} [overrideColor]
+   */
+  function applyStrokeStyle(ctx, style, overrideWidth, overrideColor) {
+    ctx.strokeStyle = overrideColor || style.strokeColor || "#000000";
+    ctx.lineWidth = overrideWidth !== undefined ? overrideWidth : Number(style.strokeWidth);
+    if (style.strokeCap) ctx.lineCap = style.strokeCap;
+    if (style.strokeJoin) ctx.lineJoin = style.strokeJoin;
+    if (Number.isFinite(style.miterLimit)) ctx.miterLimit = style.miterLimit;
+    const dash = resolveStrokeDash(style);
+    if (dash) ctx.setLineDash(dash);
+  }
+
+  /**
+   * 放射グラデーションの start/end (TSD.TransformGradientArchive) を描画ボックスへ写像する
+   */
+  function mapGradientPoint(pt, rx, ry, absW, absH, baseNaturalSize) {
+    const natW = Number(baseNaturalSize?.width);
+    const natH = Number(baseNaturalSize?.height);
+    const sx = Number.isFinite(natW) && natW > 0 ? absW / natW : absW;
+    const sy = Number.isFinite(natH) && natH > 0 ? absH / natH : absH;
+    return { x: rx + Number(pt.x) * sx, y: ry + Number(pt.y) * sy };
+  }
+
+  function buildCanvasFillStyle(ctx, style, rx, ry, absW, absH) {
+    const grad = style?.fillGradient;
+    if (grad && Array.isArray(grad.stops) && grad.stops.length > 0) {
+      const cx = rx + absW / 2;
+      const cy = ry + absH / 2;
+      let canvasGrad = null;
+      if (grad.type === "radial" && typeof ctx.createRadialGradient === "function") {
+        let x0 = cx;
+        let y0 = cy;
+        let r1 = Math.max(absW, absH) / 2;
+        const s = grad.start;
+        const e = grad.end;
+        if (s && e && [s.x, s.y, e.x, e.y].every((n) => Number.isFinite(n))) {
+          const p0 = mapGradientPoint(s, rx, ry, absW, absH, grad.baseNaturalSize);
+          const p1 = mapGradientPoint(e, rx, ry, absW, absH, grad.baseNaturalSize);
+          x0 = p0.x;
+          y0 = p0.y;
+          r1 = Math.hypot(p1.x - x0, p1.y - y0);
+          if (!(r1 > 0)) r1 = Math.max(absW, absH) / 2;
+        }
+        canvasGrad = ctx.createRadialGradient(x0, y0, 0, x0, y0, r1);
+      } else if (typeof ctx.createLinearGradient === "function") {
+        const rawAngle = Number(grad.angle || 0);
+        const rad = Math.abs(rawAngle) > Math.PI * 2 + 0.01 ? (rawAngle * Math.PI) / 180 : rawAngle;
+        const r = Math.hypot(absW, absH) / 2;
+        const dx = Math.cos(rad) * r;
+        const dy = Math.sin(rad) * r;
+        canvasGrad = ctx.createLinearGradient(cx - dx, cy + dy, cx + dx, cy - dy);
+      }
+      const gOpacity = Number.isFinite(grad.opacity) ? grad.opacity : 1;
+      if (canvasGrad) {
+        for (const st of grad.stops) {
+          canvasGrad.addColorStop(st.fraction, multiplyColorAlpha(st.color, gOpacity));
+        }
+        return canvasGrad;
+      }
+      return multiplyColorAlpha(grad.stops[0].color, gOpacity);
+    }
+    return style?.fillColor || null;
+  }
+
+  function drawBitmapWithTechnique(ctx, bitmap, fillImage, rx, ry, absW, absH) {
+    if (!bitmap || absW <= 0 || absH <= 0) return;
+    const tech = Number(fillImage?.technique ?? 3);
+    const imgW = Number(bitmap.width || fillImage?.fillWidth || absW) || absW;
+    const imgH = Number(bitmap.height || fillImage?.fillHeight || absH) || absH;
+    if (tech === 1) {
+      ctx.drawImage(bitmap, rx, ry, absW, absH);
+    } else if (tech === 2) {
+      const tileW = Math.max(8, Number(fillImage?.fillWidth) || imgW);
+      const tileH = Math.max(8, Number(fillImage?.fillHeight) || imgH);
+      for (let ty = ry; ty < ry + absH; ty += tileH) {
+        for (let tx = rx; tx < rx + absW; tx += tileW) {
+          ctx.drawImage(bitmap, tx, ty, tileW, tileH);
+        }
+      }
+    } else if (tech === 0) {
+      const dx = rx + (absW - imgW) / 2;
+      const dy = ry + (absH - imgH) / 2;
+      ctx.drawImage(bitmap, dx, dy, imgW, imgH);
+    } else if (tech === 4) {
+      const s = Math.min(absW / imgW, absH / imgH);
+      const dw = imgW * s;
+      const dh = imgH * s;
+      ctx.drawImage(bitmap, rx + (absW - dw) / 2, ry + (absH - dh) / 2, dw, dh);
+    } else {
+      const s = Math.max(absW / imgW, absH / imgH);
+      const dw = imgW * s;
+      const dh = imgH * s;
+      ctx.drawImage(bitmap, rx + (absW - dw) / 2, ry + (absH - dh) / 2, dw, dh);
+    }
+  }
+
+  /**
+   * 要素の下方に3スライス垂直反転・フェード付きの反射パスを描画する (図形・画像で共通利用)
+   * @param {object} ctx
+   * @param {object | null | undefined} reflection
+   * @param {number} rx
+   * @param {number} ry
+   * @param {number} absW
+   * @param {number} absH
+   * @param {() => void} drawContentFn
+   */
+  function drawBoxReflection(ctx, reflection, rx, ry, absW, absH, drawContentFn) {
+    if (!reflection || typeof reflection !== "object") return;
+    const reflOpacity = Math.min(1, Math.max(0, Number(reflection.opacity ?? 1)));
+    if (reflOpacity <= 0) return;
+    const slices = 3;
+    const sliceH = absH / slices;
+    const baseAlpha = Number(ctx.globalAlpha) || 1;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(rx, ry + absH, absW, absH);
+    ctx.clip();
+    for (let i = 0; i < slices; i++) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rx, ry + absH + i * sliceH, absW, sliceH + 0.5);
+      ctx.clip();
+      ctx.translate(0, 2 * (ry + absH));
+      ctx.scale(1, -1);
+      ctx.globalAlpha = baseAlpha * reflOpacity * (0.45 - 0.13 * i);
+      clearCanvasShadow(ctx);
+      drawContentFn();
+      ctx.restore();
+    }
+    ctx.globalAlpha = baseAlpha;
+    ctx.restore();
+  }
+
+  renderer.box = {
+    withBoxFrame,
+    multiplyColorAlpha,
+    applyCanvasShadow,
+    clearCanvasShadow,
+    smartStrokeDashPattern,
+    resolveStrokeDash,
+    applyStrokeStyle,
+    mapGradientPoint,
+    buildCanvasFillStyle,
+    drawBitmapWithTechnique,
+    drawBoxReflection,
+  };
+})();
