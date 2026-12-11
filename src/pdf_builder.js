@@ -218,7 +218,8 @@
 
   function extractPageLinkAnnotations(page, wPt, hPt) {
     const textLines = page.textLines || [];
-    if (textLines.length === 0) return [];
+    const boxLinks = page.boxLinks || [];
+    if (textLines.length === 0 && boxLinks.length === 0) return [];
     const sceneW = page.sceneWidth || page.pixelWidth || wPt;
     const sceneH = page.sceneHeight || page.pixelHeight || hPt;
     const scaleX = wPt / sceneW;
@@ -226,6 +227,18 @@
     const fmt = (n) => Number(n).toFixed(2).replace(/\.00$/, "");
     const urlRe = /https?:\/\/[^\s\u3000<>"'（）()「」【】『』［］\[\]{}、。，．]+/g;
     const links = [];
+    const seen = new Set();
+    const pushLink = (rect, rawUrl) => {
+      const uri = normalizeLinkUri(rawUrl);
+      const formatted = rect.map((v) => fmt(v));
+      const key = `${uri}\0${formatted.join(",")}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      links.push({
+        rect: formatted,
+        uri: escapePdfString(uri),
+      });
+    };
 
     for (const line of textLines) {
       const runs = (line.runs || []).filter((r) => r.chars?.length > 0);
@@ -287,13 +300,45 @@
           rect = [originX + dx0, originY + dyBottom, originX + dx1, originY + dyTop];
         }
 
-        const uri = normalizeLinkUri(rawUrl);
-        links.push({
-          rect: rect.map((v) => fmt(v)),
-          uri: escapePdfString(uri),
-        });
+        pushLink(rect, rawUrl);
       }
     }
+
+    for (const box of boxLinks) {
+      const rawUrl = typeof box?.url === "string" ? box.url.trim() : "";
+      if (!rawUrl || !/^[a-z][a-z0-9+.-]*:/i.test(rawUrl)) continue;
+      const bx = Number(box.x) || 0;
+      const by = Number(box.y) || 0;
+      const bw = Math.abs(Number(box.width) || 0);
+      const bh = Math.abs(Number(box.height) || 0);
+      if (bw <= 0 || bh <= 0) continue;
+      const angleDeg = Number(box.angle) || 0;
+      let rect;
+      if (Math.abs(angleDeg) > 1e-9) {
+        const rad = (-angleDeg * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const cx = bx + bw / 2;
+        const cy = by + bh / 2;
+        const corners = [
+          [bx, by],
+          [bx + bw, by],
+          [bx + bw, by + bh],
+          [bx, by + bh],
+        ].map(([vx, vy]) => {
+          const px = cx + (vx - cx) * cos - (vy - cy) * sin;
+          const py = cy + (vx - cx) * sin + (vy - cy) * cos;
+          return [px * scaleX, hPt - py * scaleY];
+        });
+        const xs = corners.map((c) => c[0]);
+        const ys = corners.map((c) => c[1]);
+        rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      } else {
+        rect = [bx * scaleX, hPt - (by + bh) * scaleY, (bx + bw) * scaleX, hPt - by * scaleY];
+      }
+      pushLink(rect, rawUrl);
+    }
+
     return links;
   }
 

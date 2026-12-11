@@ -1,9 +1,17 @@
-// tests/pdf_link_regression_test.js — PDF 透明テキスト層の行ブロック分離と URL リンク境界の回帰テスト
+// tests/pdf_link_regression_test.js — PDF 透明テキスト層の行ブロック分離と URL リンク境界・図形ハイパーリンクの回帰テスト
 import assert from "node:assert/strict";
-import { verifyPdfStructure } from "./iwa_test_harness.js";
+import {
+  buildIwaBytes,
+  buildKeyContainer,
+  createSpyCanvasClass,
+  loadRealIworkRuntime,
+  makeMinimalPngBytes,
+  verifyPdfStructure,
+} from "./iwa_test_harness.js";
 import "./load_key2pdf.js";
 
-const { PdfBuilder } = globalThis.Key2Pdf;
+const { PdfBuilder, RichKeynoteExtractor, CanvasRenderer } = globalThis.Key2Pdf;
+const ref = (id) => ({ identifier: BigInt(id) });
 
 function toChars(str, width) {
   return [...str].map((ch) => ({ ch, width }));
@@ -116,4 +124,182 @@ Deno.test("PdfBuilder: 異なる文字幅の '/' を含むURLでも TJ 水平補
   // 明示的 Link アノテーションも完全な URL で保持されること
   const uriMatches = [...latin1.matchAll(/\/URI \(([^)]+)\)/g)].map((m) => m[1]);
   assert.deepEqual(uriMatches, [sampleUrl]);
+});
+
+Deno.test("RichKeynoteExtractor & CanvasRenderer: TSD.DrawableArchive.hyperlinkUrl (図形・テキストボックス・画像・回転・グループ) を PDF Link アノテーションへ反映する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const pngBytes = makeMinimalPngBytes();
+  const iwa = buildIwaBytes(rt, [
+    { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+    { id: 2, messages: [{ type: 4, data: { slide: ref(3), isSlideNumberVisible: false } }] },
+    {
+      id: 3,
+      messages: [{
+        type: 5,
+        data: { drawablesZOrder: [ref(10), ref(11), ref(12), ref(13), ref(14)] },
+      }],
+    },
+    // 10: 図形 (2011) + hyperlinkUrl + 塗りスタイル
+    {
+      id: 10,
+      messages: [{
+        type: 2011,
+        data: {
+          super: {
+            super: {
+              geometry: {
+                position: { x: 100, y: 100 },
+                size: { width: 200, height: 100 },
+                angle: 0,
+              },
+              hyperlinkUrl: "https://example.com/shape",
+            },
+            style: ref(20),
+          },
+          isTextBox: false,
+        },
+      }],
+    },
+    {
+      id: 20,
+      messages: [{
+        type: 2025,
+        data: {
+          super: {
+            shapeProperties: { fill: { color: { r: 0.2, g: 0.4, b: 0.8, a: 1 } } },
+          },
+        },
+      }],
+    },
+    // 11: テキストボックス (2011, isTextBox: true) + hyperlinkUrl (本文に URL なし)
+    {
+      id: 11,
+      messages: [{
+        type: 2011,
+        data: {
+          super: {
+            super: {
+              geometry: {
+                position: { x: 400, y: 100 },
+                size: { width: 300, height: 80 },
+                angle: 0,
+              },
+              hyperlinkUrl: "https://example.com/textbox",
+            },
+          },
+          ownedStorage: ref(21),
+          isTextBox: true,
+        },
+      }],
+    },
+    { id: 21, messages: [{ type: 2001, data: { text: ["Click Here"] } }] },
+    // 12: 画像 (3005) + hyperlinkUrl (TSD.ImageArchive.super === TSD.DrawableArchive)
+    {
+      id: 12,
+      messages: [{
+        type: 3005,
+        data: {
+          super: {
+            geometry: { position: { x: 100, y: 300 }, size: { width: 240, height: 160 }, angle: 0 },
+            hyperlinkUrl: "https://example.com/image",
+          },
+          data: ref(901),
+        },
+      }],
+    },
+    // 13: 回転図形 (angle: 45) + hyperlinkUrl
+    {
+      id: 13,
+      messages: [{
+        type: 2011,
+        data: {
+          super: {
+            super: {
+              geometry: {
+                position: { x: 500, y: 300 },
+                size: { width: 100, height: 100 },
+                angle: 45,
+              },
+              hyperlinkUrl: "https://example.com/rotated",
+            },
+            style: ref(20),
+          },
+          isTextBox: false,
+        },
+      }],
+    },
+    // 14: グループ (3008) + hyperlinkUrl
+    {
+      id: 14,
+      messages: [{
+        type: 3008,
+        data: {
+          super: {
+            geometry: { position: { x: 800, y: 200 }, size: { width: 180, height: 120 }, angle: 0 },
+            hyperlinkUrl: "https://example.com/group",
+          },
+          children: [ref(15)],
+        },
+      }],
+    },
+    {
+      id: 15,
+      messages: [{
+        type: 2011,
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 0, y: 0 }, size: { width: 180, height: 120 }, angle: 0 },
+            },
+            style: ref(20),
+          },
+          isTextBox: false,
+        },
+      }],
+    },
+  ]);
+
+  const keyBytes = await buildKeyContainer(rt, {
+    iwaFiles: { "Document.iwa": iwa },
+    extraFiles: { "Data/img-901.png": pngBytes },
+  });
+  const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+
+  const prevOffscreen = globalThis.OffscreenCanvas;
+  const prevCreateImageBitmap = globalThis.createImageBitmap;
+  const { SpyCanvas } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+  globalThis.createImageBitmap = () => Promise.resolve({ width: 1, height: 1, close() {} });
+  try {
+    const res = await CanvasRenderer.renderDocumentToPdf(doc, { keyBytes });
+    assert.equal(res.ok, true);
+    verifyPdfStructure(res.pdfBytes);
+    const latin1 = new TextDecoder("latin1").decode(res.pdfBytes);
+    const annotMatches = [
+      ...latin1.matchAll(
+        /\/Subtype \/Link \/Rect \[([^\]]+)\] \/Border \[0 0 0\] \/A << \/S \/URI \/URI \(([^)]+)\) >>/g,
+      ),
+    ].map((m) => ({ rect: m[1].split(" ").map(Number), uri: m[2] }));
+
+    const byUri = new Map(annotMatches.map((a) => [a.uri, a.rect]));
+    assert.deepEqual([...byUri.keys()].sort(), [
+      "https://example.com/group",
+      "https://example.com/image",
+      "https://example.com/rotated",
+      "https://example.com/shape",
+      "https://example.com/textbox",
+    ]);
+    // 1920x1080 -> 960x540 pt (scale 0.5): shape (100,100,200,100) -> [50, 440, 150, 490]
+    assert.deepEqual(byUri.get("https://example.com/shape"), [50, 440, 150, 490]);
+    assert.deepEqual(byUri.get("https://example.com/textbox"), [200, 450, 350, 490]);
+    assert.deepEqual(byUri.get("https://example.com/image"), [50, 310, 170, 390]);
+    assert.deepEqual(byUri.get("https://example.com/group"), [400, 380, 490, 440]);
+    // 回転 45 度の 100x100 ボックス (pt 上で 50x50) は外接矩形が 50*sqrt(2) ≈ 70.71 幅になる
+    const rotRect = byUri.get("https://example.com/rotated");
+    assert.ok(rotRect[2] - rotRect[0] > 70 && rotRect[2] - rotRect[0] < 72);
+    assert.ok(rotRect[3] - rotRect[1] > 70 && rotRect[3] - rotRect[1] < 72);
+  } finally {
+    globalThis.OffscreenCanvas = prevOffscreen;
+    globalThis.createImageBitmap = prevCreateImageBitmap;
+  }
 });

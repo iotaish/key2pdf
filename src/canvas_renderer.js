@@ -126,7 +126,13 @@
 
           ctx.save();
           ctx.scale(scale, scale);
-          const textLines = await CanvasRenderer.#drawScene(ctx, scene, sceneW, sceneH, zipReader);
+          const { textLines, boxLinks } = await CanvasRenderer.#drawScene(
+            ctx,
+            scene,
+            sceneW,
+            sceneH,
+            zipReader,
+          );
           ctx.restore();
 
           const jpegBytes = await CanvasRenderer.#encodeJpeg(canvas, jpegQuality);
@@ -141,6 +147,7 @@
               sceneWidth: sceneW,
               sceneHeight: sceneH,
               textLines,
+              boxLinks,
             },
           };
         } catch (err) {
@@ -186,6 +193,7 @@
       }
 
       const textLines = [];
+      const boxLinks = [];
       const charCache = new Map();
       const items = [...(scene.items || [])].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
       for (const item of items) {
@@ -216,11 +224,31 @@
           } else if (item.kind === "text") {
             drawRichTextItem(ctx, item, sceneW, sceneH, textLines, charCache);
           }
+          if (typeof item.hyperlinkUrl === "string" && item.hyperlinkUrl.trim()) {
+            const lx = item.kind === "text" && Number.isFinite(item.resolvedX)
+              ? Number(item.resolvedX)
+              : Number(item.x) || 0;
+            const ly = item.kind === "text" && Number.isFinite(item.resolvedY)
+              ? Number(item.resolvedY)
+              : Number(item.y) || 0;
+            const lw = Math.abs(Number(item.width) || 0);
+            const lh = Math.abs(Number(item.height) || 0);
+            if (lw > 0 && lh > 0) {
+              boxLinks.push({
+                x: lx,
+                y: ly,
+                width: lw,
+                height: lh,
+                angle: Number(item.angle) || 0,
+                url: item.hyperlinkUrl.trim(),
+              });
+            }
+          }
         } catch {
           // 個別要素のエラーでページ全体の描画を中断しない
         }
       }
-      return textLines;
+      return { textLines, boxLinks };
     }
 
     static async #drawImage(ctx, obj, zipReader) {

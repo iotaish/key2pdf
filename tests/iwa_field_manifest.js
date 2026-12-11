@@ -508,11 +508,10 @@ export const FIELD_COVERAGE_MANIFEST = {
     ignored: ["kind"],
   },
   "TSD.DrawableArchive": {
-    supported: ["geometry", "parent", "title", "titleHidden"],
+    supported: ["geometry", "parent", "title", "titleHidden", "hyperlinkUrl"],
     deferred: ["caption", "captionHidden"],
     ignored: [
       "exteriorTextWrap",
-      "hyperlinkUrl",
       "locked",
       "comment",
       "aspectRatioLocked",
