@@ -2166,8 +2166,90 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: bezierPathSourceの固有座�
     const arrowOps = ops.slice(arrowRotIdx);
     assert.ok(arrowOps.some((o) => o.type === "stroke"));
     assert.ok(arrowOps.some((o) => o.type === "fill"));
+
+    // 塗りつぶし矢印の軸線 (stroke) は先端 (x=430+658=1088) より手前で止まり突き抜けない
+    const arrowMove = arrowOps.find((o) => o.type === "moveTo");
+    const arrowLine = arrowOps.find((o) => o.type === "lineTo");
+    assert.equal(arrowMove.x, 430);
+    assert.ok(
+      arrowLine.x > 1060 && arrowLine.x < 1075,
+      `expected trimmed head < 1075, got ${arrowLine.x}`,
+    );
   } finally {
     globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 双方向短矢印と接続線でも棒の先端が塗りつぶし矢尻を突き抜けない", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [
+          {
+            id: "short-dbl",
+            kind: "shape",
+            zIndex: 0,
+            x: 422,
+            y: 235,
+            width: 63,
+            height: 0,
+            angle: 90,
+            isLine: true,
+            shapeStyle: {
+              strokeColor: "rgba(0, 0, 0, 1)",
+              strokeWidth: 6,
+              headLineEnd: { identifier: "simple arrow", isFilled: true },
+              tailLineEnd: { identifier: "simple arrow", isFilled: true },
+            },
+          },
+          {
+            id: "conn-dbl",
+            kind: "connection",
+            zIndex: 1,
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 100,
+            pathInfo: {
+              isConnection: true,
+              elements: [
+                { type: 1, points: [{ x: 100, y: 500 }] },
+                { type: 2, points: [{ x: 300, y: 500 }] },
+              ],
+            },
+            shapeStyle: {
+              strokeColor: "rgba(0, 0, 0, 1)",
+              strokeWidth: 6,
+              headLineEnd: { identifier: "simple arrow", isFilled: true },
+              tailLineEnd: { identifier: "simple arrow", isFilled: true },
+            },
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    // short-dbl (x=422..485): 両端とも矢尻の先端 (422, 485) から約 18.9px 内側で軸が終わる
+    const dblMove = ops.find((o) => o.type === "moveTo" && o.y === 235);
+    const dblLine = ops.find((o) => o.type === "lineTo" && o.y === 235);
+    assert.ok(dblMove && dblMove.x > 435 && dblMove.x < 445);
+    assert.ok(dblLine && dblLine.x > 460 && dblLine.x < 472);
+
+    // conn-dbl (x=100..300): 両端とも 100, 300 の内側で軸が止まる
+    const connMoves = ops.filter((o) => o.type === "moveTo" && o.y === 500);
+    const connLines = ops.filter((o) => o.type === "lineTo" && o.y === 500);
+    assert.ok(connMoves[0].x > 115 && connMoves[0].x < 125);
+    assert.ok(connLines[connLines.length - 1].x > 275 && connLines[connLines.length - 1].x < 285);
+  } finally {
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
