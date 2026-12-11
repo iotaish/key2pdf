@@ -4871,3 +4871,175 @@ Deno.test("CanvasRenderer: 接続線の矢尻角度はベジェ終端の接線�
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("RichKeynoteExtractor: DateTimeSmartField(2034) の ICU format/localeIdentifier/dateStyle と Hyperlink(2032)/Placeholder(2031) の表示テキスト優先を検証する", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+
+  // 2024-03-05 13:04:05 UTC (2024-03-05 は火曜日) の Apple epoch 秒
+  const SEC = (Date.UTC(2024, 2, 5, 13, 4, 5) - Date.UTC(2001, 0, 1)) / 1000;
+
+  const box = (id, storageId) => [
+    id,
+    {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 10, y: 10 }, size: { width: 500, height: 40 } },
+            },
+          },
+          ownedStorage: { identifier: storageId },
+          isTextBox: true,
+        },
+      }],
+    },
+  ];
+  const storage = (id, text, fieldId) => [
+    id,
+    {
+      messages: [{
+        info: { type: 2001 },
+        data: {
+          text: [text],
+          tableSmartfield: { entries: [{ characterIndex: 0, object: { identifier: fieldId } }] },
+        },
+      }],
+    },
+  ];
+  const field = (id, type, data) => [id, { messages: [{ info: { type }, data }] }];
+
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: {
+          size: { width: 1920, height: 1080 },
+          slideTree: { slides: [{ identifier: "n1" }] },
+        },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{
+        info: { type: 5 },
+        data: {
+          drawablesZOrder: [
+            { identifier: "bFmt1" },
+            { identifier: "bFmt2" },
+            { identifier: "bFmt3" },
+            { identifier: "bFmt4" },
+            { identifier: "bFmt5" },
+            { identifier: "bStyle" },
+            { identifier: "bDefault" },
+            { identifier: "bLinkText" },
+            { identifier: "bLinkOnly" },
+            { identifier: "bPhOnly" },
+          ],
+        },
+      }],
+    }],
+    // ICU format 各種 (実スキーマ 2034: format / localeIdentifier / dateStyle / timeStyle / date.seconds)
+    box("bFmt1", "stFmt1"),
+    storage("stFmt1", "\uFFFC", "fFmt1"),
+    field("fFmt1", 2034, {
+      format: "yyyy/MM/dd",
+      localeIdentifier: "en_US",
+      date: { seconds: SEC },
+    }),
+    box("bFmt2", "stFmt2"),
+    storage("stFmt2", "\uFFFC", "fFmt2"),
+    field("fFmt2", 2034, {
+      format: "M月d日",
+      localeIdentifier: "ja_JP",
+      date: { seconds: SEC },
+    }),
+    box("bFmt3", "stFmt3"),
+    storage("stFmt3", "\uFFFC", "fFmt3"),
+    field("fFmt3", 2034, {
+      format: "EEEE, MMMM d, y",
+      localeIdentifier: "en_US",
+      date: { seconds: SEC },
+    }),
+    box("bFmt4", "stFmt4"),
+    storage("stFmt4", "\uFFFC", "fFmt4"),
+    field("fFmt4", 2034, {
+      format: "yy/MM/dd h:mm a",
+      localeIdentifier: "en_US",
+      date: { seconds: SEC },
+    }),
+    box("bFmt5", "stFmt5"),
+    storage("stFmt5", "\uFFFC", "fFmt5"),
+    field("fFmt5", 2034, {
+      format: "yyyy'年'M'月'd'日' HH:mm:ss",
+      localeIdentifier: "ja_JP",
+      date: { seconds: SEC },
+    }),
+    // format無し + dateStyle/timeStyle のみ (en_US long date + short time)
+    box("bStyle", "stStyle"),
+    storage("stStyle", "\uFFFC", "fStyle"),
+    field("fStyle", 2034, {
+      localeIdentifier: "en_US",
+      dateStyle: 3,
+      timeStyle: 1,
+      date: { seconds: SEC },
+    }),
+    // format・スタイル無しの従来デフォルト (yyyy-MM-dd) フォールバック
+    box("bDefault", "stDefault"),
+    storage("stDefault", "\uFFFC", "fDefault"),
+    field("fDefault", 2034, { date: { seconds: SEC } }),
+    // HyperlinkFieldArchive: ストレージに実表示テキストがある場合は urlRef で上書きしない
+    box("bLinkText", "stLinkText"),
+    storage("stLinkText", "製品サイトへ", "fLinkText"),
+    field("fLinkText", 2032, { urlRef: "https://example.com/" }),
+    // HyperlinkFieldArchive: \uFFFC のみの場合は urlRef をフォールバック表示し、スライド番号で上書きしない
+    box("bLinkOnly", "stLinkOnly"),
+    storage("stLinkOnly", "\uFFFC", "fLinkOnly"),
+    field("fLinkOnly", 2032, { urlRef: "https://example.com/x" }),
+    // PlaceholderSmartFieldArchive: \uFFFC のみの場合は空 (スライド番号 "1" にならない)
+    box("bPhOnly", "stPhOnly"),
+    storage("stPhOnly", "\uFFFC", "fPhOnly"),
+    field("fPhOnly", 2031, { scriptTag: "title", localizable: true }),
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => undefined,
+          readZipBytes: () => Promise.resolve(new Uint8Array()),
+          detectMime: () => "image/png",
+          parseChart: () => undefined,
+          parseTableRows: () => [],
+        },
+      });
+    },
+  };
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
+    const items = doc.scenes[0].items;
+    const plain = (id) => items.find((i) => i.id === `text-${id}`)?.plainText;
+
+    assert.equal(plain("bFmt1"), "2024/03/05");
+    assert.equal(plain("bFmt2"), "3月5日");
+    assert.equal(plain("bFmt3"), "Tuesday, March 5, 2024");
+    assert.equal(plain("bFmt4"), "24/03/05 1:04 PM");
+    assert.equal(plain("bFmt5"), "2024年3月5日 13:04:05");
+    assert.equal(plain("bStyle"), "March 5, 2024, 1:04 PM");
+    assert.equal(plain("bDefault"), "2024-03-05");
+    // 表示テキスト優先: urlRef では上書きされない
+    assert.equal(plain("bLinkText"), "製品サイトへ");
+    // \uFFFC のみのハイパーリンクは urlRef を表示し、スライド番号 "1" にはならない
+    assert.equal(plain("bLinkOnly"), "https://example.com/x");
+    // プレースホルダフィールドのみのボックスはスライド番号で上書きされず空になる
+    assert.equal(items.find((i) => i.id === "text-bPhOnly"), undefined);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+  }
+});

@@ -851,17 +851,286 @@
 
   const APPLE_EPOCH_MS = Date.UTC(2001, 0, 1);
 
-  function formatAppleSecondsDate(seconds) {
+  // ICU Date Format のロケール別リソース (Keynote で頻出する en / ja / zh、不明ロケールは en 扱い)
+  const DATE_LOCALE_DATA = {
+    en: {
+      monthsFull: [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+      ],
+      monthsShort: [
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun",
+        "Jul",
+        "Aug",
+        "Sep",
+        "Oct",
+        "Nov",
+        "Dec",
+      ],
+      weekdaysFull: [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+      ],
+      weekdaysShort: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+      ampm: ["AM", "PM"],
+      dateTimeSep: ", ",
+      datePatterns: { 1: "M/d/yy", 2: "MMM d, y", 3: "MMMM d, y", 4: "EEEE, MMMM d, y" },
+      timePatterns: { 1: "h:mm a", 2: "h:mm:ss a", 3: "h:mm:ss a", 4: "h:mm:ss a" },
+    },
+    ja: {
+      monthsFull: [
+        "1月",
+        "2月",
+        "3月",
+        "4月",
+        "5月",
+        "6月",
+        "7月",
+        "8月",
+        "9月",
+        "10月",
+        "11月",
+        "12月",
+      ],
+      monthsShort: [
+        "1月",
+        "2月",
+        "3月",
+        "4月",
+        "5月",
+        "6月",
+        "7月",
+        "8月",
+        "9月",
+        "10月",
+        "11月",
+        "12月",
+      ],
+      weekdaysFull: ["日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日"],
+      weekdaysShort: ["日", "月", "火", "水", "木", "金", "土"],
+      ampm: ["午前", "午後"],
+      dateTimeSep: " ",
+      datePatterns: { 1: "yy/MM/dd", 2: "yyyy/MM/dd", 3: "yyyy年M月d日", 4: "yyyy年M月d日EEEE" },
+      timePatterns: { 1: "H:mm", 2: "H:mm:ss", 3: "H:mm:ss", 4: "H:mm:ss" },
+    },
+    zh: {
+      monthsFull: [
+        "1月",
+        "2月",
+        "3月",
+        "4月",
+        "5月",
+        "6月",
+        "7月",
+        "8月",
+        "9月",
+        "10月",
+        "11月",
+        "12月",
+      ],
+      monthsShort: [
+        "1月",
+        "2月",
+        "3月",
+        "4月",
+        "5月",
+        "6月",
+        "7月",
+        "8月",
+        "9月",
+        "10月",
+        "11月",
+        "12月",
+      ],
+      weekdaysFull: ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"],
+      weekdaysShort: ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
+      ampm: ["上午", "下午"],
+      dateTimeSep: " ",
+      datePatterns: { 1: "yy/MM/dd", 2: "yyyy/MM/dd", 3: "yyyy年M月d日", 4: "yyyy年M月d日EEEE" },
+      timePatterns: { 1: "H:mm", 2: "H:mm:ss", 3: "H:mm:ss", 4: "H:mm:ss" },
+    },
+  };
+
+  /**
+   * localeIdentifier ("ja_JP" / "en-US" 等) からロケールキーを正規化する
+   * @param {string | undefined} localeIdentifier
+   * @returns {"en" | "ja" | "zh"}
+   */
+  function normalizeDateLocale(localeIdentifier) {
+    const lang = String(localeIdentifier || "").toLowerCase().split(/[_\-@;]/)[0];
+    return Object.prototype.hasOwnProperty.call(DATE_LOCALE_DATA, lang)
+      ? /** @type {"en" | "ja" | "zh"} */ (lang)
+      : "en";
+  }
+
+  /**
+   * ICU / Unicode Date Format の単一トークンを描画する (日付成分は UTC で評価し既存デフォルトと一貫させる)
+   * @param {string} ch トークン文字
+   * @param {number} len 連続回数
+   * @param {Date} date
+   * @param {"en" | "ja" | "zh"} loc
+   * @returns {string}
+   */
+  function renderIcuDateToken(ch, len, date, loc) {
+    const L = DATE_LOCALE_DATA[loc];
+    const pad2 = (v) => String(v).padStart(2, "0");
+    switch (ch) {
+      case "y":
+        return len === 2
+          ? pad2(date.getUTCFullYear() % 100)
+          : String(date.getUTCFullYear()).padStart(len, "0");
+      case "M": {
+        const m = date.getUTCMonth();
+        if (len >= 4) return L.monthsFull[m];
+        if (len === 3) return L.monthsShort[m];
+        return len >= 2 ? pad2(m + 1) : String(m + 1);
+      }
+      case "d":
+        return len >= 2 ? pad2(date.getUTCDate()) : String(date.getUTCDate());
+      case "E":
+        return len >= 4 ? L.weekdaysFull[date.getUTCDay()] : L.weekdaysShort[date.getUTCDay()];
+      case "H":
+        return len >= 2 ? pad2(date.getUTCHours()) : String(date.getUTCHours());
+      case "h": {
+        const h12 = date.getUTCHours() % 12 === 0 ? 12 : date.getUTCHours() % 12;
+        return len >= 2 ? pad2(h12) : String(h12);
+      }
+      case "m":
+        return len >= 2 ? pad2(date.getUTCMinutes()) : String(date.getUTCMinutes());
+      case "s":
+        return len >= 2 ? pad2(date.getUTCSeconds()) : String(date.getUTCSeconds());
+      case "a":
+        return L.ampm[date.getUTCHours() < 12 ? 0 : 1];
+      default:
+        // 未対応トークンはリテラルとしてそのまま出力する
+        return ch.repeat(len);
+    }
+  }
+
+  /**
+   * ICU / Unicode Date Format パターン (yyyy/MM/dd, M月d日, EEEE, '...' リテラル等) で日付をフォーマットする
+   * @param {string} pattern
+   * @param {Date} date
+   * @param {string | undefined} localeIdentifier
+   * @returns {string}
+   */
+  function formatIcuDateTimePattern(pattern, date, localeIdentifier) {
+    const loc = normalizeDateLocale(localeIdentifier);
+    let out = "";
+    let i = 0;
+    const n = pattern.length;
+    while (i < n) {
+      const ch = pattern[i];
+      if (ch === "'") {
+        // '...' はリテラル、'' は単一クォートのエスケープ
+        if (pattern[i + 1] === "'") {
+          out += "'";
+          i += 2;
+          continue;
+        }
+        let j = i + 1;
+        let lit = "";
+        while (j < n) {
+          if (pattern[j] === "'") {
+            if (pattern[j + 1] === "'") {
+              lit += "'";
+              j += 2;
+              continue;
+            }
+            break;
+          }
+          lit += pattern[j];
+          j++;
+        }
+        out += lit;
+        i = j + 1;
+        continue;
+      }
+      if ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z")) {
+        let j = i;
+        while (j < n && pattern[j] === ch) j++;
+        out += renderIcuDateToken(ch, j - i, date, loc);
+        i = j;
+        continue;
+      }
+      out += ch;
+      i++;
+    }
+    return out;
+  }
+
+  /**
+   * DateTimeFormatterStyle (0=None, 1=Short, 2=Medium, 3=Long, 4=Full) の組合せから
+   * ロケール別の ICU パターンを組み立てる
+   * @param {number} dateStyle
+   * @param {number} timeStyle
+   * @param {string | undefined} localeIdentifier
+   * @returns {string}
+   */
+  function dateTimeStylePattern(dateStyle, timeStyle, localeIdentifier) {
+    const loc = normalizeDateLocale(localeIdentifier);
+    const L = DATE_LOCALE_DATA[loc];
+    const d = Number(dateStyle) > 0 ? L.datePatterns[Number(dateStyle)] || "" : "";
+    const t = Number(timeStyle) > 0 ? L.timePatterns[Number(timeStyle)] || "" : "";
+    if (d && t) return d + L.dateTimeSep + t;
+    return d || t;
+  }
+
+  /**
+   * Apple epoch 秒 (2001-01-01 UTC 基準) をフォーマットする
+   * DateTimeSmartFieldArchive (2034) の field を渡すと format (ICU) / dateStyle・timeStyle / localeIdentifier
+   * を解釈し、無い場合やフォールバック時は従来のデフォルト (yyyy-MM-dd, UTC) を維持する
+   * @param {number} seconds
+   * @param {{ format?: string, localeIdentifier?: string, dateStyle?: number, timeStyle?: number } | undefined} [field]
+   * @returns {string}
+   */
+  function formatAppleSecondsDate(seconds, field) {
     if (!Number.isFinite(seconds)) return "";
     const d = new Date(APPLE_EPOCH_MS + Number(seconds) * 1000);
     if (Number.isNaN(d.getTime())) return "";
+    const format = field && typeof field.format === "string" ? field.format.trim() : "";
+    if (format) return formatIcuDateTimePattern(format, d, field.localeIdentifier);
+    const dateStyle = Number(field?.dateStyle || 0);
+    const timeStyle = Number(field?.timeStyle || 0);
+    if (dateStyle > 0 || timeStyle > 0) {
+      const pattern = dateTimeStylePattern(dateStyle, timeStyle, field?.localeIdentifier);
+      if (pattern) return formatIcuDateTimePattern(pattern, d, field?.localeIdentifier);
+    }
     const yyyy = d.getUTCFullYear();
     const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
     const dd = String(d.getUTCDate()).padStart(2, "0");
     return `${yyyy}-${mm}-${dd}`;
   }
 
-  function resolveAttachmentOrFieldText(un, objId, slideNumber) {
+  /**
+   * アタッチメント / スマートフィールドオブジェクトから表示テキストを解決する
+   * @param {Map<string, object>} un
+   * @param {string | undefined} objId
+   * @param {number | undefined} slideNumber
+   * @param {{ rawText?: string, index?: number }} [ctx] ストレージ text とエントリ位置 (表示テキスト優先判定用)
+   * @returns {string}
+   */
+  function resolveAttachmentOrFieldText(un, objId, slideNumber, ctx = {}) {
     if (!objId) return "";
     const msgs = un.get(objId)?.messages || [];
     for (const m of msgs) {
@@ -875,11 +1144,15 @@
         return String(d.stringEquivalent || "");
       }
       if (t === 2034) {
-        if (Number.isFinite(d.date?.seconds)) return formatAppleSecondsDate(d.date.seconds);
+        if (Number.isFinite(d.date?.seconds)) return formatAppleSecondsDate(d.date.seconds, d);
         return String(d.format || "");
       }
       if (t === 2031 || t === 2032 || t === 2033) {
-        return String(d.urlRef || "");
+        // ストレージ text 内に実際の表示文字列がある場合はそれを優先し、urlRef で上書きしない
+        const stored = ctx.rawText?.[ctx.index];
+        if (stored !== undefined && stored !== "\uFFFC") return "";
+        if (t === 2032) return String(d.urlRef || "");
+        return "";
       }
     }
     return "";
@@ -909,15 +1182,23 @@
     const highlightEntries = normalizeStyleEntries(storageMsg.tableHighlight?.entries);
 
     const inlineMap = new Map();
+    const fieldIndexSet = new Set();
     for (const e of [...attachmentEntries, ...smartfieldEntries]) {
       if (!e.id) continue;
-      const resolved = resolveAttachmentOrFieldText(un, e.id, options.slideNumber);
+      fieldIndexSet.add(e.index);
+      const resolved = resolveAttachmentOrFieldText(un, e.id, options.slideNumber, {
+        rawText,
+        index: e.index,
+      });
       if (resolved) inlineMap.set(e.index, resolved);
     }
 
-    // Keynote スライド番号プレースホルダ (\uFFFC) を実際のページ番号に置換
+    // Keynote スライド番号プレースホルダ (\uFFFC のみのストレージ) を実際のページ番号に置換。
+    // index 0 にアタッチメント/スマートフィールドが存在する場合はフィールド解決を優先し、
+    // 日時・ハイパーリンク等のフィールドがスライド番号で上書きされないようにする。
     // 本文中に \uFFFC が混在する場合はスタイル境界インデックスをずらさないようスライス後に除去/置換する
-    const isSlideNumOnly = rawText === "\uFFFC" && Boolean(options.slideNumber);
+    const isSlideNumOnly = rawText === "\uFFFC" && Boolean(options.slideNumber) &&
+      !fieldIndexSet.has(0);
     if (isSlideNumOnly) {
       rawText = String(options.slideNumber);
     }
