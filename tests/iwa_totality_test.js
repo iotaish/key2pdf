@@ -1510,6 +1510,234 @@ Deno.test("Spec P0/P1: プレースホルダ可視性・type12/2005・ImageFill�
   }
 });
 
+Deno.test("Wire Schema Reality Check: TSWP.NumberAttachmentArchive (type 2043) とマスター幾何継承によるスライド番号表示・非表示を検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const iwa = buildIwaBytes(rt, [
+    { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2), ref(3), ref(4)] } } }] },
+    // スライド 1: 表示 (isSlideNumberVisible: true), type 2043 (stringEquivalent="") を使用
+    { id: 2, messages: [{ type: 4, data: { slide: ref(10), isSlideNumberVisible: true } }] },
+    // スライド 2: 表示 (isSlideNumberVisible: true), 個別ジオメトリ省略でマスターから継承
+    { id: 3, messages: [{ type: 4, data: { slide: ref(11), isSlideNumberVisible: true } }] },
+    // スライド 3: 非表示 (isSlideNumberVisible: false)
+    { id: 4, messages: [{ type: 4, data: { slide: ref(12), isSlideNumberVisible: false } }] },
+    // マスタースライド (type 5) + マスター側 slideNumberPlaceholder
+    {
+      id: 9,
+      messages: [{
+        type: 5,
+        data: {
+          slideNumberPlaceholder: ref(50),
+          drawablesZOrder: [ref(50)],
+        },
+      }],
+    },
+    {
+      id: 50,
+      messages: [{
+        type: 7,
+        data: {
+          kind: 1,
+          super: {
+            super: {
+              super: {
+                geometry: { position: { x: 1840, y: 40 }, size: { width: 48, height: 30 } },
+              },
+            },
+            ownedStorage: ref(150),
+          },
+        },
+      }],
+    },
+    {
+      id: 150,
+      messages: [{
+        type: 2001,
+        data: {
+          text: ["\uFFFC"],
+          tableAttachment: { entries: [{ characterIndex: 0, object: ref(250) }] },
+        },
+      }],
+    },
+    {
+      id: 250,
+      messages: [{
+        type: 2043,
+        data: {
+          super: { stringEquivalent: "", kind: 0 },
+          numberFormat: 0,
+          numberFormatName: "decimal",
+        },
+      }],
+    },
+    // スライド 1 本体
+    {
+      id: 10,
+      messages: [{
+        type: 5,
+        data: {
+          templateSlide: ref(9),
+          slideNumberPlaceholder: ref(20),
+          drawablesZOrder: [ref(20)],
+        },
+      }],
+    },
+    {
+      id: 20,
+      messages: [{
+        type: 7,
+        data: {
+          kind: 1,
+          super: {
+            super: {
+              super: {
+                geometry: { position: { x: 1820, y: 36 }, size: { width: 60, height: 32 } },
+              },
+            },
+            ownedStorage: ref(120),
+          },
+        },
+      }],
+    },
+    {
+      id: 120,
+      messages: [{
+        type: 2001,
+        data: {
+          text: ["\uFFFC"],
+          tableAttachment: { entries: [{ characterIndex: 0, object: ref(220) }] },
+        },
+      }],
+    },
+    {
+      id: 220,
+      messages: [{
+        type: 2043,
+        data: {
+          super: { stringEquivalent: "", kind: 0 },
+          numberFormat: 0,
+          numberFormatName: "decimal",
+        },
+      }],
+    },
+    // スライド 2 本体: 個別スライド番号プレースホルダの geometry を省略 (マスター 50 から継承)
+    {
+      id: 11,
+      messages: [{
+        type: 5,
+        data: {
+          templateSlide: ref(9),
+          slideNumberPlaceholder: ref(21),
+          drawablesZOrder: [ref(21)],
+        },
+      }],
+    },
+    {
+      id: 21,
+      messages: [{
+        type: 7,
+        data: {
+          kind: 1,
+          super: {
+            super: { super: {} },
+            ownedStorage: ref(121),
+          },
+        },
+      }],
+    },
+    {
+      id: 121,
+      messages: [{
+        type: 2001,
+        data: {
+          text: ["\uFFFC"],
+          tableAttachment: { entries: [{ characterIndex: 0, object: ref(221) }] },
+        },
+      }],
+    },
+    {
+      id: 221,
+      messages: [{
+        type: 2043,
+        data: {
+          super: { stringEquivalent: "", kind: 0 },
+          numberFormat: 0,
+          numberFormatName: "decimal",
+        },
+      }],
+    },
+    // スライド 3 本体: 非表示設定のため出力されないこと
+    {
+      id: 12,
+      messages: [{
+        type: 5,
+        data: {
+          templateSlide: ref(9),
+          slideNumberPlaceholder: ref(22),
+          drawablesZOrder: [ref(22)],
+        },
+      }],
+    },
+    {
+      id: 22,
+      messages: [{
+        type: 7,
+        data: {
+          kind: 1,
+          super: {
+            super: {
+              super: {
+                geometry: { position: { x: 1820, y: 36 }, size: { width: 60, height: 32 } },
+              },
+            },
+            ownedStorage: ref(122),
+          },
+        },
+      }],
+    },
+    {
+      id: 122,
+      messages: [{
+        type: 2001,
+        data: {
+          text: ["\uFFFC"],
+          tableAttachment: { entries: [{ characterIndex: 0, object: ref(222) }] },
+        },
+      }],
+    },
+    {
+      id: 222,
+      messages: [{
+        type: 2043,
+        data: {
+          super: { stringEquivalent: "", kind: 0 },
+          numberFormat: 0,
+          numberFormatName: "decimal",
+        },
+      }],
+    },
+  ]);
+
+  const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Document.iwa": iwa } });
+  const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+  assert.equal(doc.scenes.length, 3);
+
+  const s1Num = doc.scenes[0].items.find((i) => i.kind === "text" && i.plainText === "1");
+  assert.ok(s1Num, "スライド 1 のスライド番号 '1' が抽出されること");
+  assert.equal(s1Num.x, 1820);
+  assert.equal(s1Num.y, 36);
+
+  const s2Num = doc.scenes[1].items.find((i) => i.kind === "text" && i.plainText === "2");
+  assert.ok(s2Num, "スライド 2 のスライド番号 '2' が抽出されること");
+  assert.equal(s2Num.x, 1840);
+  assert.equal(s2Num.y, 40);
+
+  assert.equal(
+    doc.scenes[2].items.some((i) => i.kind === "text" && i.plainText === "3"),
+    false,
+    "isSlideNumberVisible: false のスライド 3 にはスライド番号を出力しないこと",
+  );
+});
+
 Deno.test("Spec P1: CalloutPathSource・EditableBezierPathSource・PointPath矢印(0,1,10)の実バイナリ描画を検証する", async () => {
   const rt = await loadRealIworkRuntime();
   const originalParser = globalThis.ManabaExtIworkParser;

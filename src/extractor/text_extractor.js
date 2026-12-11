@@ -395,11 +395,29 @@
   }
 
   /**
+   * TSWP.NumberAttachmentArchive (type 2043) の numberFormat に応じて数値をフォーマットする
+   * @param {number} num
+   * @param {object | undefined} field
+   * @returns {string}
+   */
+  function formatNumberAttachment(num, field) {
+    const fmtName = String(field?.numberFormatName || "").toLowerCase();
+    const fmtCode = Number(field?.numberFormat || 0);
+    if (fmtName.includes("roman") || fmtCode === 1 || fmtCode === 2) {
+      return toRoman(num, fmtName.includes("upper") || fmtCode === 1);
+    }
+    if (fmtName.includes("alpha") || fmtCode === 3 || fmtCode === 4) {
+      return toAlpha(num, fmtName.includes("upper") || fmtCode === 3);
+    }
+    return String(num);
+  }
+
+  /**
    * アタッチメント / スマートフィールドオブジェクトから表示テキストを解決する
    * @param {Map<string, object>} un
    * @param {string | undefined} objId
    * @param {number | undefined} slideNumber
-   * @param {{ rawText?: string, index?: number }} [ctx]
+   * @param {{ rawText?: string, index?: number, isSlideNumberPlaceholder?: boolean }} [ctx]
    * @returns {string}
    */
   function resolveAttachmentOrFieldText(un, objId, slideNumber, ctx = {}) {
@@ -410,7 +428,14 @@
       const d = m?.data;
       if (!d) continue;
       if (t === 22) return slideNumber ? String(slideNumber) : "";
-      if (t === 2043) return String(d.stringValue || d.super?.stringEquivalent || "");
+      if (t === 2043) {
+        const explicit = d.stringValue || d.super?.stringEquivalent || "";
+        if (explicit) return String(explicit);
+        if (slideNumber && (ctx.isSlideNumberPlaceholder || Number(d.super?.kind || 0) === 0)) {
+          return formatNumberAttachment(slideNumber, d);
+        }
+        return "";
+      }
       if (t === 2008) return String(d.customMarkString || d.super?.stringEquivalent || "*");
       if (t === 14 || t === 2004 || t === 2007 || t === 2009) {
         return String(d.stringEquivalent || "");
@@ -478,6 +503,7 @@
       const resolved = resolveAttachmentOrFieldText(un, e.id, options.slideNumber, {
         rawText,
         index: e.index,
+        isSlideNumberPlaceholder: Boolean(options.isSlideNumberPlaceholder),
       });
       if (resolved) inlineMap.set(e.index, resolved);
     }

@@ -166,15 +166,23 @@
         const itemBoundsById = new Map();
         const zState = { value: 0 };
 
+        const masterNumPhId = refId(masterData?.slideNumberPlaceholder);
         const masterPlaceholderIds = new Set(
           [
             refId(masterData?.titlePlaceholder),
             refId(masterData?.bodyPlaceholder),
             refId(masterData?.objectPlaceholder),
-            refId(masterData?.slideNumberPlaceholder),
+            masterNumPhId,
           ].filter(Boolean),
         );
         const slideNumPhId = refId(slideData.slideNumberPlaceholder);
+        const masterNumPhEntry = masterNumPhId ? un.get(masterNumPhId) : null;
+        const masterNumPhData = masterNumPhEntry
+          ? ((masterNumPhEntry.messages || []).find((m) =>
+            m?.info?.type === 7 || m?.info?.type === 12
+          )?.data || null)
+          : null;
+        const walkedDrawableIds = new Set();
 
         const isPlaceholderHidden = (drawableId, type, data) => {
           if (type !== 7 && type !== 12) return false;
@@ -192,6 +200,7 @@
 
         const walkDrawable = async (drawableId, parentTransform) => {
           if (!drawableId) return;
+          walkedDrawableIds.add(drawableId);
           const objEntry = un.get(drawableId);
           const primary = (objEntry?.messages || []).find((m) =>
             KNOWN_DRAWABLE_TYPES.has(m?.info?.type)
@@ -202,21 +211,34 @@
           const data = primary.data || {};
           if (isPlaceholderHidden(drawableId, type, data)) return;
 
-          const geom = getGeometry(data);
+          const isSlideNumPh = (type === 7 || type === 12) &&
+            (Number(data?.kind || 0) === 1 ||
+              Boolean(slideNumPhId && drawableId === slideNumPhId) ||
+              Boolean(masterNumPhId && drawableId === masterNumPhId));
+          const geom = getGeometry(data) ||
+            (isSlideNumPh && masterNumPhData ? getGeometry(masterNumPhData) : undefined);
           const rawX = Number(geom?.position?.x || 0);
           const rawY = Number(geom?.position?.y || 0);
           const rawAngle = Number(geom?.angle || 0);
           const geomW = Number(geom?.size?.width || 0);
           const geomH = Number(geom?.size?.height || 0);
-          const pathsource = getPathSource(data);
-          const natSize = pickNaturalSize(pathsource, type, data);
+          const pathsource = getPathSource(data) ||
+            (isSlideNumPh && masterNumPhData ? getPathSource(masterNumPhData) : undefined);
+          const natSize = pickNaturalSize(pathsource, type, data) ||
+            (isSlideNumPh && masterNumPhData
+              ? pickNaturalSize(pathsource, type, masterNumPhData)
+              : undefined);
           const natW = Number(natSize?.width || 0);
           const natH = Number(natSize?.height || 0);
 
           const isTextBox = Boolean(data.isTextBox) || type === 7 || type === 12;
           const hyperlinkUrl = extractDrawableHyperlink(data) || parentTransform?.hyperlinkUrl ||
             null;
-          const shapeStyle = resolveShapeStyle(un, getObjectStyleId(objEntry, data));
+          const styleObjId = getObjectStyleId(objEntry, data) ||
+            (isSlideNumPh && masterNumPhEntry
+              ? getObjectStyleId(masterNumPhEntry, masterNumPhData)
+              : undefined);
+          const shapeStyle = resolveShapeStyle(un, styleObjId);
           applyDirectLineEndOverrides(shapeStyle, data);
           if (Number.isFinite(data?.strokePatternOffsetDistance)) {
             shapeStyle.dashOffset = Number(data.strokePatternOffsetDistance);
@@ -472,12 +494,14 @@
           }
 
           // 2011 / 3004 / 7 / 12: Shape / TextBox / Placeholder
-          const storageId = getStorageId(data);
+          const storageId = getStorageId(data) ||
+            (isSlideNumPh && masterNumPhData ? getStorageId(masterNumPhData) : undefined);
           const defaultParaStyleId = shapeStyle?.paragraphStyle || undefined;
 
           const richText = extractRichText(un, storageId, {
             slideNumber: slideIdx + 1,
             isPlaceholder: type === 7 || type === 12,
+            isSlideNumberPlaceholder: isSlideNumPh,
             defaultFontSize: data.kind === 2 ? 48 : data.kind === 3 ? 28 : 24,
             defaultBold: data.kind === 2,
             defaultParaStyleId,
@@ -593,15 +617,28 @@
         };
 
         const rootTransform = { offsetX: 0, offsetY: 0, angleDeg: 0, opacity: 1 };
+        const masterDrawableSet = new Set();
         if (masterData) {
           for (const dRef of masterData.drawablesZOrder || masterData.ownedDrawables || []) {
             const dId = refId(dRef);
-            if (!dId || masterPlaceholderIds.has(dId)) continue;
+            if (!dId) continue;
+            masterDrawableSet.add(dId);
+            if (masterPlaceholderIds.has(dId)) continue;
             await walkDrawable(dId, rootTransform);
           }
         }
         for (const dRef of slideData.drawablesZOrder || slideData.ownedDrawables || []) {
           await walkDrawable(refId(dRef), rootTransform);
+        }
+        if (slideNumPhId && !walkedDrawableIds.has(slideNumPhId)) {
+          await walkDrawable(slideNumPhId, rootTransform);
+        } else if (
+          !slideNumPhId &&
+          masterNumPhId &&
+          !walkedDrawableIds.has(masterNumPhId) &&
+          (nodeData?.isSlideNumberVisible === true || masterDrawableSet.has(masterNumPhId))
+        ) {
+          await walkDrawable(masterNumPhId, rootTransform);
         }
 
         // 接続線へ接続先ボックスの座標を紐づける
