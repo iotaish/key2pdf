@@ -319,7 +319,8 @@
    */
   function drawBoxReflection(ctx, reflection, rx, ry, absW, absH, drawContentFn) {
     if (!reflection || typeof reflection !== "object") return;
-    const reflOpacity = Math.min(1, Math.max(0, Number(reflection.opacity ?? 1)));
+    const rawOpacity = Number(reflection.opacity);
+    const reflOpacity = Number.isFinite(rawOpacity) ? Math.min(1, Math.max(0, rawOpacity)) : 0;
     if (reflOpacity <= 0) return;
     const slices = 3;
     const sliceH = absH / slices;
