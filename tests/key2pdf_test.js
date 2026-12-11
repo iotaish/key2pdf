@@ -25,6 +25,59 @@ const pointBytes = (x, y) =>
     concatBytes([encodeVarint((2 << 3) | 1), doubleLE(y)]),
   ]);
 
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** createImageBitmap で実際にデコードできる 1x1 RGBA の有効な PNG を生成する */
+async function makeValidPngBytes() {
+  const chunk = (type, data) => {
+    const out = new Uint8Array(8 + data.length + 4);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(data, 8);
+    dv.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+    return out;
+  };
+  const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = new Uint8Array(13);
+  const dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, 1); // width
+  dv.setUint32(4, 1); // height
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // color type RGBA
+  const raw = new Uint8Array([0, 255, 0, 0, 255]); // filter 0 + 1px red
+  const cs = new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate"));
+  const idatData = new Uint8Array(await new Response(cs).arrayBuffer());
+  const parts = [
+    sig,
+    chunk("IHDR", ihdr),
+    chunk("IDAT", idatData),
+    chunk("IEND", new Uint8Array(0)),
+  ];
+  const total = parts.reduce((s, p) => s + p.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
 function createSpyCanvasClass() {
   const ops = [];
   class SpyCanvas {
@@ -111,18 +164,41 @@ function createSpyCanvasClass() {
           ops.push({ type: "clip" });
         },
         fill() {
-          ops.push({ type: "fill", fillStyle: ctx.fillStyle });
+          ops.push({ type: "fill", fillStyle: ctx.fillStyle, globalAlpha: ctx.globalAlpha });
         },
         stroke() {
-          ops.push({ type: "stroke", strokeStyle: ctx.strokeStyle, lineWidth: ctx.lineWidth });
+          ops.push({
+            type: "stroke",
+            strokeStyle: ctx.strokeStyle,
+            lineWidth: ctx.lineWidth,
+            globalAlpha: ctx.globalAlpha,
+          });
         },
         fillRect(x, y, w, h) {
-          ops.push({ type: "fillRect", x, y, w, h, fillStyle: ctx.fillStyle });
+          ops.push({
+            type: "fillRect",
+            x,
+            y,
+            w,
+            h,
+            fillStyle: ctx.fillStyle,
+            globalAlpha: ctx.globalAlpha,
+          });
         },
         strokeRect(x, y, w, h) {
-          ops.push({ type: "strokeRect", x, y, w, h, strokeStyle: ctx.strokeStyle });
+          ops.push({
+            type: "strokeRect",
+            x,
+            y,
+            w,
+            h,
+            strokeStyle: ctx.strokeStyle,
+            globalAlpha: ctx.globalAlpha,
+          });
         },
-        drawImage() {},
+        drawImage(_img, x, y, w, h) {
+          ops.push({ type: "drawImage", x, y, w, h, globalAlpha: ctx.globalAlpha });
+        },
         fillText(text, x, y) {
           ops.push({
             type: "fillText",
@@ -132,6 +208,7 @@ function createSpyCanvasClass() {
             textBaseline: ctx.textBaseline,
             fillStyle: ctx.fillStyle,
             font: ctx.font,
+            globalAlpha: ctx.globalAlpha,
           });
         },
         measureText(text) {
@@ -5041,5 +5118,440 @@ Deno.test("RichKeynoteExtractor: DateTimeSmartField(2034) の ICU format/localeI
     assert.equal(items.find((i) => i.id === "text-bPhOnly"), undefined);
   } finally {
     globalThis.ManabaExtIworkParser = originalParser;
+  }
+});
+
+Deno.test("PdfBuilder: 回転テキスト行は [cosθ sinθ -sinθ cosθ x y] Tm を出力し angle=0 は従来形式を維持する", () => {
+  const { PdfBuilder } = globalThis.Key2Pdf;
+  const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  const page = {
+    jpegBytes: fakeJpeg,
+    pixelWidth: 1920,
+    pixelHeight: 1080,
+    sceneWidth: 1920,
+    sceneHeight: 1080,
+    textLines: [
+      { x: 100, y: 50, runs: [{ fontSize: 20, chars: [{ ch: "A", width: 10 }] }] },
+      { x: 200, y: 300, angle: 90, runs: [{ fontSize: 20, chars: [{ ch: "B", width: 10 }] }] },
+      { x: 400, y: 100, angle: -90, runs: [{ fontSize: 20, chars: [{ ch: "C", width: 10 }] }] },
+      { x: 600, y: 200, angle: 45, runs: [{ fontSize: 20, chars: [{ ch: "D", width: 10 }] }] },
+    ],
+  };
+  const pdf = new TextDecoder("latin1").decode(PdfBuilder.buildFromJpegPages([page]));
+  const tmLines = [
+    ...pdf.matchAll(/^(-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) Tm$/gm),
+  ]
+    .map((m) => m.slice(1).map(Number));
+  assert.equal(tmLines.length, 4);
+  // angle=0 (未設定) は従来どおりの恒等 Tm (出力互換)
+  assert.deepEqual(tmLines[0], [1, 0, 0, 1, 50, 515]); // X=x*0.5, Y=540-y*0.5
+  // angle=90 → θ=π/2 → [0 1 -1 0 x y]
+  assert.deepEqual(tmLines[1], [0, 1, -1, 0, 100, 390]);
+  // angle=-90 → [0 -1 1 0 x y]
+  assert.deepEqual(tmLines[2], [0, -1, 1, 0, 200, 490]);
+  // angle=45 → [cos45 sin45 -sin45 cos45 x y]
+  const c = Math.SQRT1_2;
+  assert.ok(Math.abs(tmLines[3][0] - c) < 0.005);
+  assert.ok(Math.abs(tmLines[3][1] - c) < 0.005);
+  assert.ok(Math.abs(tmLines[3][2] + c) < 0.005);
+  assert.ok(Math.abs(tmLines[3][3] - c) < 0.005);
+  assert.deepEqual(tmLines[3].slice(4), [300, 440]);
+  // Canvas との符号整合: ctx.rotate(toCanvasRadians(angleDeg)) = rotate(-θ) で描画される
+  // テキスト進行方向 (1,0) は、Canvas(y-down) では (cos(-θ), sin(-θ))、
+  // PDF(y-up) では (cos(-θ), -sin(-θ)) = (cosθ, sinθ) = Tm の (a,b) と一致すること
+  for (const [angleDeg, tm] of [[90, tmLines[1]], [-90, tmLines[2]], [45, tmLines[3]]]) {
+    const theta = (angleDeg * Math.PI) / 180;
+    const dirPdf = [Math.cos(theta), Math.sin(theta)];
+    assert.ok(Math.abs(tm[0] - dirPdf[0]) < 0.005, `a for ${angleDeg}`);
+    assert.ok(Math.abs(tm[1] - dirPdf[1]) < 0.005, `b for ${angleDeg}`);
+  }
+});
+
+Deno.test("CanvasRenderer: 回転テキストの PDF 透明テキスト層 Tm 原点が Canvas 回転後のベースライン起点と一致する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+  const fmt = (n) => Number(n).toFixed(2).replace(/\.00$/, "");
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [
+          {
+            id: "rot-text",
+            kind: "text",
+            zIndex: 0,
+            x: 100,
+            y: 200,
+            resolvedX: 100,
+            resolvedY: 200,
+            width: 200,
+            height: 100,
+            geomWidth: 200,
+            geomHeight: 100,
+            hasExplicitBox: true,
+            angle: 90,
+            padding: { top: 0, right: 0, bottom: 0, left: 0 },
+            align: "left",
+            verticalAlign: "top",
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.2,
+              runs: [{ text: "ABC", fontSize: 32, color: "rgba(0,0,0,1)" }],
+            }],
+          },
+          {
+            id: "plain-text",
+            kind: "text",
+            zIndex: 1,
+            x: 500,
+            y: 200,
+            resolvedX: 500,
+            resolvedY: 200,
+            width: 200,
+            height: 100,
+            geomWidth: 200,
+            geomHeight: 100,
+            hasExplicitBox: true,
+            angle: 0,
+            padding: { top: 0, right: 0, bottom: 0, left: 0 },
+            align: "left",
+            verticalAlign: "top",
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.2,
+              runs: [{ text: "DEF", fontSize: 32, color: "rgba(0,0,0,1)" }],
+            }],
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+    const pdfLatin1 = new TextDecoder("latin1").decode(res.pdfBytes);
+
+    // Canvas 側では angle=90 → ctx.rotate(-π/2) が記録される
+    const rotOp = ops.find((o) => o.type === "rotate");
+    assert.ok(rotOp);
+    assert.ok(Math.abs(rotOp.rad - -Math.PI / 2) < 1e-9);
+
+    // 回転テキスト行: fillText のローカル座標を回転中心 (200,250)・rad=-π/2 で回転した点が
+    // PDF Tm の平行移動 (x,y) と一致することを数学的に検証する
+    const f1 = ops.find((o) => o.type === "fillText" && o.text === "ABC");
+    assert.ok(f1);
+    const cx = 200;
+    const cy = 250;
+    const rad = -Math.PI / 2;
+    const dx = f1.x - cx;
+    const dy = f1.y - cy;
+    const rx = cx + dx * Math.cos(rad) - dy * Math.sin(rad);
+    const ry = cy + dx * Math.sin(rad) + dy * Math.cos(rad);
+    const expectedX = fmt(rx * 0.5);
+    const expectedY = fmt(540 - ry * 0.5);
+    assert.equal(pdfLatin1.includes(`0 1 -1 0 ${expectedX} ${expectedY} Tm\n`), true);
+
+    // angle=0 の行は従来どおり 1 0 0 1 x y Tm (出力互換)
+    const f2 = ops.find((o) => o.type === "fillText" && o.text === "DEF");
+    assert.ok(f2);
+    assert.equal(
+      pdfLatin1.includes(`1 0 0 1 ${fmt(f2.x * 0.5)} ${fmt(540 - f2.y * 0.5)} Tm\n`),
+      true,
+    );
+    assert.equal(pdfLatin1.includes("\n3 Tr\n"), true);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("RichKeynoteExtractor & CanvasRenderer: GroupArchive(3008) の style opacity が図形・テキスト・接続線・画像・ネストグループへ乗算継承される", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: {
+          size: { width: 1920, height: 1080 },
+          slideTree: { slides: [{ identifier: "n1" }] },
+        },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{
+        info: { type: 5 },
+        data: { drawablesZOrder: [{ identifier: "grp" }] },
+      }],
+    }],
+    // グループ: 3008 と、style 参照を持つ同居メッセージ (実スキーマの 3008 には style フィールドが無いため
+    // オブジェクト単位で style を解決する) で opacity=0.5 を持つ
+    ["grp", {
+      messages: [
+        {
+          info: { type: 3008 },
+          data: {
+            super: {
+              geometry: { position: { x: 0, y: 0 }, size: { width: 400, height: 300 } },
+            },
+            children: [
+              { identifier: "gShape" },
+              { identifier: "gText" },
+              { identifier: "gConn" },
+              { identifier: "gImg" },
+              { identifier: "gNested" },
+            ],
+          },
+        },
+        { info: { type: 3004 }, data: { style: { identifier: "grpStyle" } } },
+      ],
+    }],
+    ["grpStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: { super: { shapeProperties: { opacity: 0.5 } } },
+      }],
+    }],
+    // 子図形: 自身の style opacity=0.5 → effective 0.25
+    ["gShape", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 10, y: 10 }, size: { width: 50, height: 30 } },
+              style: { identifier: "halfStyle" },
+            },
+            pathsource: {
+              scalarPathSource: { type: 0, scalar: 10, naturalSize: { width: 50, height: 30 } },
+            },
+          },
+        },
+      }],
+    }],
+    ["halfStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: {
+          super: {
+            shapeProperties: {
+              fill: { color: { r: 1, g: 0, b: 0, a: 1 } },
+              opacity: 0.5,
+            },
+          },
+        },
+      }],
+    }],
+    // 子テキスト: 自身の style は grpStyle (opacity=0.5) → effective 0.25
+    ["gText", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 100, y: 100 }, size: { width: 200, height: 60 } },
+              style: { identifier: "grpStyle" },
+            },
+          },
+          ownedStorage: { identifier: "st1" },
+          isTextBox: true,
+        },
+      }],
+    }],
+    ["st1", { messages: [{ info: { type: 2001 }, data: { text: ["Hello"] } }] }],
+    // 子接続線: 自身 opacity 無し (1) → effective 0.5
+    ["gConn", {
+      messages: [{
+        info: { type: 3009 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 0, y: 250 }, size: { width: 300, height: 40 } },
+              style: { identifier: "fullStyle" },
+            },
+            pathsource: {
+              connectionLinePathSource: {
+                super: {
+                  naturalSize: { width: 300, height: 40 },
+                  path: {
+                    elements: [
+                      { type: 1, points: [{ x: 0, y: 0 }] },
+                      { type: 2, points: [{ x: 300, y: 0 }] },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        },
+      }],
+    }],
+    // 子画像: 自身 opacity 無し → inherited のみ
+    ["gImg", {
+      messages: [{
+        info: { type: 3005 },
+        data: {
+          super: {
+            geometry: { position: { x: 300, y: 10 }, size: { width: 60, height: 40 } },
+          },
+          style: { identifier: "fullStyle" },
+          data: { identifier: "media1" },
+        },
+      }],
+    }],
+    ["fullStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: {
+          super: {
+            shapeProperties: {
+              stroke: { color: { r: 0, g: 0, b: 1, a: 1 }, width: 3, pattern: { type: 1 } },
+              fill: { color: { r: 0, g: 0, b: 1, a: 1 } },
+            },
+          },
+        },
+      }],
+    }],
+    // ネストグループ: 自身 opacity=0.5 → 子には 0.5*0.5=0.25 が継承される
+    ["gNested", {
+      messages: [
+        {
+          info: { type: 3008 },
+          data: {
+            super: {
+              geometry: { position: { x: 200, y: 200 }, size: { width: 100, height: 100 } },
+            },
+            children: [{ identifier: "gShape2" }],
+          },
+        },
+        { info: { type: 3004 }, data: { style: { identifier: "nestedStyle" } } },
+      ],
+    }],
+    ["nestedStyle", {
+      messages: [{
+        info: { type: 2025 },
+        data: { super: { shapeProperties: { opacity: 0.5 } } },
+      }],
+    }],
+    ["gShape2", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 0, y: 0 }, size: { width: 20, height: 20 } },
+              style: { identifier: "fullStyle" },
+            },
+            pathsource: {
+              scalarPathSource: { type: 0, scalar: 10, naturalSize: { width: 20, height: 20 } },
+            },
+          },
+        },
+      }],
+    }],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => undefined,
+          readZipBytes: () => Promise.resolve(new Uint8Array()),
+          detectMime: () => "image/png",
+          parseChart: () => undefined,
+          parseTableRows: () => [],
+        },
+      });
+    },
+  };
+
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
+    assert.equal(doc.scenes.length, 1);
+    const items = doc.scenes[0].items;
+
+    // 抽出レベル: 乗算継承された inheritedOpacity と自身の opacity
+    const gShape = items.find((i) => i.id === "gShape");
+    assert.equal(gShape.inheritedOpacity, 0.5);
+    assert.equal(gShape.shapeStyle.opacity, 0.5);
+
+    const gText = items.find((i) => i.id === "text-gText");
+    assert.ok(gText);
+    assert.equal(gText.opacity, 0.5);
+    assert.equal(gText.inheritedOpacity, 0.5);
+
+    const gConn = items.find((i) => i.id === "gConn");
+    assert.equal(gConn.inheritedOpacity, 0.5);
+    assert.equal(gConn.shapeStyle.opacity, 1);
+
+    const gImg = items.find((i) => i.id === "gImg");
+    assert.equal(gImg.inheritedOpacity, 0.5);
+    assert.equal(gImg.opacity, 1);
+
+    const gShape2 = items.find((i) => i.id === "gShape2");
+    assert.equal(gShape2.inheritedOpacity, 0.25); // 0.5 (外側) × 0.5 (ネスト)
+
+    // 描画レベル: ctx.globalAlpha に反映されること (図形 0.25 / テキスト 0.25 / 接続線 0.5 / ネスト図形 0.25)
+    const pdfRes = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(pdfRes.ok, true);
+
+    const shapeFill = ops.find((o) => o.type === "fill" && o.fillStyle === "rgba(255, 0, 0, 1)");
+    assert.ok(shapeFill);
+    assert.ok(Math.abs(shapeFill.globalAlpha - 0.25) < 1e-9);
+
+    const textOp = ops.find((o) => o.type === "fillText" && o.text === "Hello");
+    assert.ok(textOp);
+    assert.ok(Math.abs(textOp.globalAlpha - 0.25) < 1e-9);
+
+    const connStroke = ops.find((o) =>
+      o.type === "stroke" && o.strokeStyle === "rgba(0, 0, 255, 1)"
+    );
+    assert.ok(connStroke);
+    assert.ok(Math.abs(connStroke.globalAlpha - 0.5) < 1e-9);
+
+    const nestedFill = ops.filter((o) => o.type === "fill" && o.fillStyle === "rgba(0, 0, 255, 1)");
+    assert.ok(nestedFill.some((o) => Math.abs(o.globalAlpha - 0.25) < 1e-9));
+
+    // 画像: inheritedOpacity が自身の opacity と合成されて drawImage の globalAlpha に反映されること
+    const imgDoc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [{
+          id: "img",
+          kind: "image",
+          zIndex: 0,
+          x: 10,
+          y: 10,
+          width: 60,
+          height: 40,
+          angle: 0,
+          opacity: 0.5,
+          inheritedOpacity: 0.5,
+          bytes: await makeValidPngBytes(),
+          mimeType: "image/png",
+        }],
+      }],
+    };
+    ops.length = 0;
+    const imgRes = await CanvasRenderer.renderDocumentToPdf(imgDoc);
+    assert.equal(imgRes.ok, true);
+    const drawOp = ops.find((o) => o.type === "drawImage");
+    assert.ok(drawOp);
+    assert.ok(Math.abs(drawOp.globalAlpha - 0.25) < 1e-9);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
   }
 });

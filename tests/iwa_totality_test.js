@@ -4028,3 +4028,302 @@ Deno.test("Wire Spec: TST.CellStyleArchive(6004) の4辺別罫線を実バイナ
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("Wire E2E: GroupArchive(3008) の style opacity が実 IWA 経由で図形・テキスト・ネストグループへ乗算継承され PDF 描画に反映される", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    // 実スキーマ確認: TSD.GroupArchive (3008) は style フィールドを持たないため、
+    // グループの style は同一オブジェクトの同居メッセージ (3004 の style 参照) として置く
+    const iwa = buildIwaBytes(rt, [
+      {
+        id: 1,
+        messages: [{
+          type: 2,
+          data: { size: { width: 1920, height: 1080 }, slideTree: { slides: [ref(2)] } },
+        }],
+      },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(10) } }] },
+      { id: 10, messages: [{ type: 5, data: { drawablesZOrder: [ref(600)] } }] },
+      {
+        id: 600,
+        messages: [
+          {
+            type: 3008,
+            data: {
+              super: {
+                geometry: { position: { x: 0, y: 0 }, size: { width: 400, height: 300 } },
+              },
+              children: [ref(601), ref(602), ref(603)],
+            },
+          },
+          { type: 3004, data: { style: ref(610) } },
+        ],
+      },
+      // グループ自身の style: opacity = 0.5
+      {
+        id: 610,
+        messages: [{
+          type: 2025,
+          data: { super: { shapeProperties: { opacity: 0.5 } } },
+        }],
+      },
+      // 子図形: 自身 opacity = 0.5 → effective 0.25
+      {
+        id: 601,
+        messages: [{
+          type: 3004,
+          data: {
+            super: {
+              geometry: { position: { x: 10, y: 10 }, size: { width: 50, height: 30 } },
+            },
+            style: ref(611),
+            pathsource: {
+              scalarPathSource: { type: 0, scalar: 10, naturalSize: { width: 50, height: 30 } },
+            },
+          },
+        }],
+      },
+      {
+        id: 611,
+        messages: [{
+          type: 2025,
+          data: {
+            super: {
+              shapeProperties: {
+                fill: { color: { r: 1, g: 0, b: 0, a: 1 } },
+                opacity: 0.5,
+              },
+            },
+          },
+        }],
+      },
+      // 子テキストボックス: 自身 style = グループと同じ 610 (opacity 0.5) → effective 0.25
+      {
+        id: 602,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 100, y: 100 }, size: { width: 200, height: 60 } },
+              },
+              style: ref(610),
+            },
+            ownedStorage: ref(620),
+            isTextBox: true,
+          },
+        }],
+      },
+      { id: 620, messages: [{ type: 2001, data: { text: ["GroupText"] } }] },
+      // ネストグループ: 自身 opacity = 0.5 →孫図形には 0.25
+      {
+        id: 603,
+        messages: [
+          {
+            type: 3008,
+            data: {
+              super: {
+                geometry: { position: { x: 200, y: 200 }, size: { width: 100, height: 100 } },
+              },
+              children: [ref(604)],
+            },
+          },
+          { type: 3004, data: { style: ref(612) } },
+        ],
+      },
+      {
+        id: 612,
+        messages: [{
+          type: 2025,
+          data: { super: { shapeProperties: { opacity: 0.5 } } },
+        }],
+      },
+      {
+        id: 604,
+        messages: [{
+          type: 3004,
+          data: {
+            super: {
+              geometry: { position: { x: 0, y: 0 }, size: { width: 20, height: 20 } },
+            },
+            style: ref(613),
+            pathsource: {
+              scalarPathSource: { type: 0, scalar: 10, naturalSize: { width: 20, height: 20 } },
+            },
+          },
+        }],
+      },
+      {
+        id: 613,
+        messages: [{
+          type: 2025,
+          data: {
+            super: { shapeProperties: { fill: { color: { r: 0, g: 0, b: 1, a: 1 } } } },
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Document.iwa": iwa } });
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    assert.equal(doc.scenes.length, 1);
+    const items = doc.scenes[0].items;
+
+    const shape = items.find((i) => i.id === "601");
+    assert.equal(shape.inheritedOpacity, 0.5);
+    assert.equal(shape.shapeStyle.opacity, 0.5);
+
+    const text = items.find((i) => i.id === "text-602");
+    assert.ok(text);
+    assert.equal(text.opacity, 0.5);
+    assert.equal(text.inheritedOpacity, 0.5);
+
+    const nested = items.find((i) => i.id === "604");
+    assert.equal(nested.inheritedOpacity, 0.25);
+
+    const pdfRes = await CanvasRenderer.renderDocumentToPdf(doc, { keyBytes });
+    assert.equal(pdfRes.ok, true);
+    const verified = verifyPdfStructure(pdfRes.pdfBytes);
+    assert.equal(verified.pageCount, 1);
+    assert.equal(verified.hasTextLayer, true);
+
+    // 描画への反映: 赤図形 fill は 0.25、テキスト fillText は 0.25、青孫図形 fill は 0.25
+    const redFill = ops.find((o) => o.type === "fill" && o.fillStyle === "rgba(255, 0, 0, 1)");
+    assert.ok(redFill);
+    assert.ok(Math.abs(redFill.globalAlpha - 0.25) < 1e-9);
+    const textOp = ops.find((o) => o.type === "fillText" && o.text === "GroupText");
+    assert.ok(textOp);
+    assert.ok(Math.abs(textOp.globalAlpha - 0.25) < 1e-9);
+    const blueFill = ops.find((o) => o.type === "fill" && o.fillStyle === "rgba(0, 0, 255, 1)");
+    assert.ok(blueFill);
+    assert.ok(Math.abs(blueFill.globalAlpha - 0.25) < 1e-9);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("Wire E2E: 回転テキストボックス (geometry.angle=90) の PDF 透明テキスト層が回転 Tm [0 1 -1 0 x y] を出力する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+  const fmt = (n) => Number(n).toFixed(2).replace(/\.00$/, "");
+
+  try {
+    const iwa = buildIwaBytes(rt, [
+      {
+        id: 1,
+        messages: [{
+          type: 2,
+          data: { size: { width: 1920, height: 1080 }, slideTree: { slides: [ref(2)] } },
+        }],
+      },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(10) } }] },
+      { id: 10, messages: [{ type: 5, data: { drawablesZOrder: [ref(30), ref(31)] } }] },
+      // angle=90 の回転テキストボックス (100,200 200x100 → 回転中心 (200,250))
+      {
+        id: 30,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: {
+                  position: { x: 100, y: 200 },
+                  size: { width: 200, height: 100 },
+                  angle: 90,
+                },
+              },
+              style: ref(300),
+            },
+            ownedStorage: ref(320),
+            isTextBox: true,
+          },
+        }],
+      },
+      { id: 320, messages: [{ type: 2001, data: { text: ["ROT"] } }] },
+      // angle=0 の比較用テキストボックス
+      {
+        id: 31,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: {
+                  position: { x: 500, y: 200 },
+                  size: { width: 200, height: 100 },
+                  angle: 0,
+                },
+              },
+              style: ref(300),
+            },
+            ownedStorage: ref(321),
+            isTextBox: true,
+          },
+        }],
+      },
+      { id: 321, messages: [{ type: 2001, data: { text: ["PLAIN"] } }] },
+      {
+        id: 300,
+        messages: [{
+          type: 2025,
+          data: { shapeProperties: { paddingNull: true } },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Document.iwa": iwa } });
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    assert.equal(doc.scenes.length, 1);
+    const rotItem = doc.scenes[0].items.find((i) => i.id === "text-30");
+    assert.equal(rotItem.angle, 90);
+
+    const pdfRes = await CanvasRenderer.renderDocumentToPdf(doc, { keyBytes });
+    assert.equal(pdfRes.ok, true);
+    const verified = verifyPdfStructure(pdfRes.pdfBytes);
+    assert.equal(verified.hasTextLayer, true);
+    const pdfLatin1 = new TextDecoder("latin1").decode(pdfRes.pdfBytes);
+
+    // Canvas 側の回転: angle=90 → ctx.rotate(-π/2)
+    const rotOp = ops.find((o) => o.type === "rotate");
+    assert.ok(rotOp);
+    assert.ok(Math.abs(rotOp.rad - -Math.PI / 2) < 1e-9);
+
+    // 回転行の Tm: [cos90 sin90 -sin90 cos90 x y] = [0 1 -1 0 x y] で、
+    // (x,y) は fillText ローカル座標を中心 (200,250)・rad=-π/2 で回転した点の PDF 座標と一致する
+    const f1 = ops.find((o) => o.type === "fillText" && o.text === "ROT");
+    assert.ok(f1);
+    const cx = 200;
+    const cy = 250;
+    const rad = -Math.PI / 2;
+    const dx = f1.x - cx;
+    const dy = f1.y - cy;
+    const rx = cx + dx * Math.cos(rad) - dy * Math.sin(rad);
+    const ry = cy + dx * Math.sin(rad) + dy * Math.cos(rad);
+    assert.equal(
+      pdfLatin1.includes(`0 1 -1 0 ${fmt(rx * 0.5)} ${fmt(540 - ry * 0.5)} Tm\n`),
+      true,
+    );
+
+    // angle=0 の行は従来どおり 1 0 0 1 x y Tm (出力互換)
+    const f2 = ops.find((o) => o.type === "fillText" && o.text === "PLAIN");
+    assert.ok(f2);
+    assert.equal(
+      pdfLatin1.includes(`1 0 0 1 ${fmt(f2.x * 0.5)} ${fmt(540 - f2.y * 0.5)} Tm\n`),
+      true,
+    );
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});

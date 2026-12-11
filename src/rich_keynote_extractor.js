@@ -77,6 +77,26 @@
   }
 
   /**
+   * 描画オブジェクトの style 参照 ID をオブジェクト単位で解決する
+   * 実スキーマ確認結果: TSD.GroupArchive (3008) は style フィールドを持たず、
+   * その super である TSD.DrawableArchive にも style は無い (opacity は style 参照経由
+   * TSD.ShapeStylePropertiesArchive #3 のみ)。 そのためグループのスタイルは
+   * 同一オブジェクトに同居する style 参照を持つ別メッセージから探す
+   * @param {object | undefined} objEntry
+   * @param {object} primaryData
+   * @returns {string | undefined}
+   */
+  function getObjectStyleId(objEntry, primaryData) {
+    const direct = getStyleId(primaryData);
+    if (direct) return direct;
+    for (const m of objEntry?.messages || []) {
+      const id = getStyleId(m?.data);
+      if (id) return id;
+    }
+    return undefined;
+  }
+
+  /**
    * スタイル継承親 ID を取得する
    * @param {object} data
    * @returns {string | undefined}
@@ -1462,7 +1482,7 @@
    * @param {number} angleDeg
    * @param {number} childW
    * @param {number} childH
-   * @param {{ offsetX: number, offsetY: number, width?: number, height?: number, angleDeg: number }} parentTransform
+   * @param {{ offsetX: number, offsetY: number, width?: number, height?: number, angleDeg: number, opacity?: number }} parentTransform
    */
   function applyParentTransform(x, y, angleDeg, childW, childH, parentTransform) {
     if (
@@ -2685,7 +2705,16 @@
           const natH = Number(natSize?.height || 0);
 
           const isTextBox = Boolean(data.isTextBox) || type === 7 || type === 12;
-          const shapeStyle = resolveShapeStyle(un, getStyleId(data));
+          const shapeStyle = resolveShapeStyle(un, getObjectStyleId(objEntry, data));
+          // グループから乗算継承された不透明度 (ルートでは 1)。グループ自身の
+          // style opacity もここで子へ伝播するために保持する
+          const inheritedOpacity = Math.min(
+            1,
+            Math.max(0, Number(parentTransform?.opacity ?? 1)),
+          );
+          const ownOpacity = Number.isFinite(shapeStyle.opacity)
+            ? Math.min(1, Math.max(0, Number(shapeStyle.opacity)))
+            : 1;
           if (shapeStyle.fillImage?.mediaId) {
             const fillMedia = await loadMediaById(shapeStyle.fillImage.mediaId);
             shapeStyle.fillImage = fillMedia ? { ...shapeStyle.fillImage, ...fillMedia } : null;
@@ -2721,6 +2750,8 @@
           );
 
           // 3008: TSD.GroupArchive (グループを再帰展開)
+          // 実スキーマでは GroupArchive 自体に opacity は無く style 参照経由のため、
+          // getObjectStyleId で解決したグループの style opacity を子の parentTransform へ乗算する
           if (type === 3008) {
             const nextTransform = {
               offsetX: pos.x,
@@ -2728,6 +2759,7 @@
               width: geomW,
               height: geomH,
               angleDeg: pos.angleDeg,
+              opacity: inheritedOpacity * ownOpacity,
             };
             for (const childRef of data.children || []) {
               await walkDrawable(refId(childRef), nextTransform);
@@ -2796,6 +2828,7 @@
               height: resolvedH,
               angle: pos.angleDeg,
               opacity: Number.isFinite(shapeStyle.opacity) ? shapeStyle.opacity : 1,
+              inheritedOpacity,
               maskRect,
               maskPath,
               maskAngle,
@@ -2831,6 +2864,7 @@
                 width: resolvedW,
                 height: resolvedH,
                 angle: pos.angleDeg,
+                inheritedOpacity,
                 chart: { ...baseChart, ...chartExtra },
               });
             }
@@ -3004,6 +3038,7 @@
                 alternatingRows: banding.alternatingRows,
                 bandedFillColor: banding.bandedFillColor,
                 fontSize: 28,
+                inheritedOpacity,
               });
             }
             return;
@@ -3026,6 +3061,7 @@
                 connectedToId: refId(data.connectedTo),
                 pathInfo,
                 shapeStyle,
+                inheritedOpacity,
               });
             }
             return;
@@ -3097,6 +3133,7 @@
               shapeStyle,
               pathInfo,
               isLine: hasExplicitZeroLine,
+              inheritedOpacity,
             });
           }
 
@@ -3118,6 +3155,8 @@
               naturalWidth: natW,
               naturalHeight: natH,
               angle: pos.angleDeg,
+              opacity: ownOpacity,
+              inheritedOpacity,
               padding: effectivePadding,
               verticalAlign: effectiveVerticalAlign,
               shrinkToFit: Boolean(layoutSt?.shrinkToFit),
@@ -3131,7 +3170,7 @@
           }
         };
 
-        const rootTransform = { offsetX: 0, offsetY: 0, angleDeg: 0 };
+        const rootTransform = { offsetX: 0, offsetY: 0, angleDeg: 0, opacity: 1 };
         if (masterData) {
           for (const dRef of masterData.drawablesZOrder || masterData.ownedDrawables || []) {
             const dId = refId(dRef);

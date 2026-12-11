@@ -209,7 +209,19 @@
 
       const lineX = (Number(line.x) || 0) * scaleX;
       const lineY = hPt - (Number(line.y) || 0) * scaleY;
-      ops.push(`1 0 0 1 ${fmt(lineX)} ${fmt(lineY)} Tm`);
+      const angleDeg = Number(line.angle) || 0;
+      if (Math.abs(angleDeg) > 1e-9) {
+        // 回転テキスト: Canvas 側は ctx.rotate(toCanvasRadians(angleDeg)) (= -θ) で
+        // 描画されるため、PDF (Y軸上向き) では θ = angleDeg·π/180 として
+        // [cosθ sinθ -sinθ cosθ x y] Tm を出力すると両者の回転が厳密に一致する。
+        // (x, y) は Canvas 上で回転済みのベースライン左端点の PDF 座標
+        const theta = (angleDeg * Math.PI) / 180;
+        const cos = Math.cos(theta);
+        const sin = Math.sin(theta);
+        ops.push(`${fmt(cos)} ${fmt(sin)} ${fmt(-sin)} ${fmt(cos)} ${fmt(lineX)} ${fmt(lineY)} Tm`);
+      } else {
+        ops.push(`1 0 0 1 ${fmt(lineX)} ${fmt(lineY)} Tm`);
+      }
 
       let pdfCursorX = Number(line.x) || 0;
       let actualCursorX = pdfCursorX;

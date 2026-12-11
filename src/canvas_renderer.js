@@ -209,6 +209,36 @@
     return (-(Number(angleDegrees) || 0) * Math.PI) / 180;
   }
 
+  function clamp01(n) {
+    const v = Number(n);
+    if (!Number.isFinite(v)) return 1;
+    return Math.min(1, Math.max(0, v));
+  }
+
+  /**
+   * 描画アイテムの有効不透明度 = 自身の style opacity × グループ継承 opacity
+   * @param {number} ownOpacity
+   * @param {number} inheritedOpacity
+   * @returns {number}
+   */
+  function effectiveOpacity(ownOpacity, inheritedOpacity) {
+    return clamp01(ownOpacity ?? 1) * clamp01(inheritedOpacity ?? 1);
+  }
+
+  /**
+   * テキスト 1 行のローカル座標 (lineStartX, baselineY) を、ブロック回転
+   * (center 周りに toCanvasRadians(angleDeg)) 後のシーン座標へ変換する。
+   * ctx.translate(cx,cy) → ctx.rotate(rad) → ctx.translate(-cx,-cy) と同じ写像
+   */
+  function rotatePointAround(x, y, cx, cy, angleDeg) {
+    const rad = toCanvasRadians(angleDeg);
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const dx = x - cx;
+    const dy = y - cy;
+    return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
+  }
+
   function resolveReadableColor(rawColor) {
     // 文字色はデータ通りの色をそのまま使う。背景なしの淡色文字を自動で暗転させない
     // (デザイン上意図された薄いグレー文字まで暗くなるのを防ぐ)
@@ -788,6 +818,10 @@
     const strokePts = trimPolylineEnds(sampled, tailTrim, headTrim);
 
     ctx.save();
+    const connOpacity = effectiveOpacity(style.opacity, item.inheritedOpacity);
+    if (connOpacity < 1) {
+      ctx.globalAlpha = connOpacity;
+    }
     ctx.strokeStyle = strokeColor;
     ctx.lineWidth = strokeWidth;
     ctx.lineCap = style.headLineEnd || style.tailLineEnd ? "butt" : "round";
@@ -1301,8 +1335,9 @@
     const strokeColor = style.strokeColor;
 
     ctx.save();
-    if (Number.isFinite(style.opacity) && style.opacity < 1) {
-      ctx.globalAlpha = style.opacity;
+    const shapeOpacity = effectiveOpacity(style.opacity, item.inheritedOpacity);
+    if (shapeOpacity < 1) {
+      ctx.globalAlpha = shapeOpacity;
     }
     if (item.angle) {
       const cx = x + w / 2;
@@ -1509,6 +1544,10 @@
     if (rows.length === 0) return;
 
     ctx.save();
+    const tableOpacity = effectiveOpacity(1, table.inheritedOpacity);
+    if (tableOpacity < 1) {
+      ctx.globalAlpha = tableOpacity;
+    }
     const colCount = Math.max(...rows.map((r) => r.length), 1);
     const totalW = table.width || 640;
     const colWidths = table.columnWidths?.length === colCount
@@ -2108,7 +2147,15 @@
    * 折り返し済み 1 行の文字ランを装飾 (背景・太字/斜体・上下付き・baselineShift・tracking・タブ・palt・下線/取り消し線) 付きで描画し、
    * 透明テキスト層 (textLines / pdfRuns) へも出力する。drawRichTextItem と表セル描画で共有する
    */
-  function drawStyledLineRuns(ctx, line, lineStartX, baselineY, textLines, charCache) {
+  function drawStyledLineRuns(
+    ctx,
+    line,
+    lineStartX,
+    baselineY,
+    textLines,
+    charCache,
+    lineTransform = null,
+  ) {
     const pdfRuns = [];
     let curX = lineStartX;
     const { lineAscent, lineDescent } = line;
@@ -2269,12 +2316,27 @@
     }
 
     if (textLines && pdfRuns.some((r) => r.text.trim().length > 0)) {
-      textLines.push({
+      const entry = {
         x: lineStartX,
         y: baselineY,
         fontSize: pdfRuns[0].fontSize,
         runs: pdfRuns,
-      });
+      };
+      if (lineTransform && lineTransform.angleDeg) {
+        // 回転テキスト: 透明テキスト層の起点は Canvas 上で回転された実座標にし、
+        // angle (度, Keynote/PDF 符号) を添えて PDF 側で回転 Tm を発行させる
+        const rotated = rotatePointAround(
+          lineStartX,
+          baselineY,
+          lineTransform.cx,
+          lineTransform.cy,
+          lineTransform.angleDeg,
+        );
+        entry.x = rotated.x;
+        entry.y = rotated.y;
+        entry.angle = lineTransform.angleDeg;
+      }
+      textLines.push(entry);
     }
   }
 
@@ -2460,14 +2522,26 @@
       });
     }
 
-    ctx.save();
-    if (block.angle) {
-      const cx = (isAutoWidthBox ? effectiveLeft : boxLeft) +
+    const rotAngleDeg = Number(block.angle) || 0;
+    let rotCx = 0;
+    let rotCy = 0;
+    if (rotAngleDeg) {
+      rotCx = (isAutoWidthBox ? effectiveLeft : boxLeft) +
         (isAutoWidthBox ? effectiveW : rawW) / 2;
-      const cy = boxTop + rawH / 2;
-      ctx.translate(cx, cy);
-      ctx.rotate(toCanvasRadians(block.angle));
-      ctx.translate(-cx, -cy);
+      rotCy = boxTop + rawH / 2;
+    }
+    const lineTransform = rotAngleDeg ? { angleDeg: rotAngleDeg, cx: rotCx, cy: rotCy } : null;
+
+    ctx.save();
+    // グループ継承を含むブロック全体の不透明度 (自身の style opacity × inheritedOpacity)
+    const blockOpacity = effectiveOpacity(block.opacity, block.inheritedOpacity);
+    if (blockOpacity < 1) {
+      ctx.globalAlpha = blockOpacity;
+    }
+    if (rotAngleDeg) {
+      ctx.translate(rotCx, rotCy);
+      ctx.rotate(toCanvasRadians(rotAngleDeg));
+      ctx.translate(-rotCx, -rotCy);
     }
     if (block.hasExplicitBox) {
       ctx.beginPath();
@@ -2533,6 +2607,7 @@
         baselineY,
         textLines,
         charCache,
+        lineTransform,
       );
     }
     ctx.restore();
@@ -2744,8 +2819,9 @@
       const blob = new Blob([resolved.bytes], { type: resolved.mimeType });
       const bitmap = await CanvasRenderer.#decodeImageBitmap(blob);
       ctx.save();
-      if (Number.isFinite(obj.opacity) && obj.opacity < 1) {
-        ctx.globalAlpha = obj.opacity;
+      const imgOpacity = effectiveOpacity(obj.opacity, obj.inheritedOpacity);
+      if (imgOpacity < 1) {
+        ctx.globalAlpha = imgOpacity;
       }
       // 回転は画像中心 (x + w/2, y + h/2) を軸に行い、MaskArchive のクリップも
       // 回転フレーム内で適用する (maskRect / maskPath は画像ローカル座標)
@@ -2893,6 +2969,10 @@
       const chart = obj.chart;
       if (!chart?.series?.length || !chart.categories?.length) return;
       ctx.save();
+      const chartOpacity = effectiveOpacity(1, obj.inheritedOpacity);
+      if (chartOpacity < 1) {
+        ctx.globalAlpha = chartOpacity;
+      }
       const colors = ["#0b9fe8", "#58d52f", "#f5a623", "#9b59b6", "#ef4444", "#14b8a6"];
       // 実シリーズ色 (抽出時に series[].color へ設定) を優先し、無ければパレットにフォールバック
       const seriesColor = (idx) => chart.series[idx]?.color || colors[idx % colors.length];
@@ -3115,7 +3195,7 @@
         chart.series.forEach((series, sIdx) => {
           const baseCol = seriesColor(sIdx);
           ctx.fillStyle = baseCol;
-          ctx.globalAlpha = 0.35;
+          ctx.globalAlpha = 0.35 * chartOpacity;
           ctx.beginPath();
           const firstX = obj.x + groupW / 2;
           const lastX = obj.x + (series.values.length - 1) * groupW + groupW / 2;
@@ -3127,7 +3207,7 @@
           ctx.lineTo(lastX, obj.y + obj.height);
           ctx.closePath();
           ctx.fill();
-          ctx.globalAlpha = 1;
+          ctx.globalAlpha = chartOpacity;
           ctx.strokeStyle = baseCol;
           ctx.lineWidth = 3;
           ctx.beginPath();
