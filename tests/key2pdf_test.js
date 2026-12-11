@@ -3489,6 +3489,28 @@ Deno.test("CanvasRenderer: tracking・baselineShift・タブストップ・palt�
               runs: [{ text: "（あ）", fontSize: 20, color: "rgba(0, 0, 0, 1)" }],
             }],
           },
+          // palt 開き括弧のずらし描画: "ア（H）" で （ の実インクが後続の H と重ならないこと
+          {
+            id: "txt5",
+            kind: "text",
+            zIndex: 4,
+            x: 300,
+            y: 650,
+            width: 300,
+            height: 100,
+            geomWidth: 300,
+            geomHeight: 100,
+            hasExplicitBox: true,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.2,
+              fontSize: 20,
+              runs: [{ text: "ア（H）", fontSize: 20, color: "rgba(0, 0, 0, 1)" }],
+            }],
+          },
         ],
       }],
     };
@@ -3532,11 +3554,12 @@ Deno.test("CanvasRenderer: tracking・baselineShift・タブストップ・palt�
     assert.ok(opQ);
     assert.equal(opQ.x, 144);
 
-    // 6. palt: "（" と "HTML+JS）" に分かれ、「HTML+JS）」は半幅詰め分 5px 進んだ位置から描かれる
-    const opOpen = find("（", 100)[0];
+    // 6. palt: 開き括弧 "（" は詰めた半幅分だけ左にずらして単独描画され (104 - 5 = 99)、
+    //    後続の "HTML+JS）" は半幅詰め分 5px 進んだ 109 から描かれる
+    const opOpen = textOps.find((o) => o.text === "（" && o.x >= 90 && o.x < 200);
     const opRest = find("HTML+JS）", 100)[0];
     assert.ok(opOpen && opRest, `palt ops: ${textOps.map((o) => o.text).join(",")}`);
-    assert.equal(opOpen.x, 104);
+    assert.equal(opOpen.x, 99); // 104 - (10 * 0.5)
     assert.equal(opRest.x, 109); // 104 + (10 * 0.5)
 
     // 7. 狭いボックスでのワードラップ: tracking ありは 3 行、なしは 2 行 ("AB" が1行になる)
@@ -3551,11 +3574,29 @@ Deno.test("CanvasRenderer: tracking・baselineShift・タブストップ・palt�
     assert.ok(opC.y > opAB.y);
 
     // 8. palt 詰めにより「（あ）」は wrapWidth=26 でも 1 行に収まる
-    const opA3 = find("（", 700)[0];
+    const opA3 = textOps.find((o) => o.text === "（" && o.x >= 690 && o.x < 710);
     const opAtoji = find("あ）", 700)[0];
     assert.ok(opA3 && opAtoji);
     assert.equal(opAtoji.y, opA3.y);
-    assert.equal(opAtoji.x, opA3.x + 5); // （ が半幅 (5px) 詰まる
+    assert.equal(opA3.x, 699); // 704 - (10 * 0.5): 開き括弧は半幅左へずらして描画される
+    assert.equal(opAtoji.x, opA3.x + 10); // アドバンスが半幅 (5px) 詰まるため差は rawW=10
+
+    // 9. palt 開き括弧のずらし: "ア（H）" では「ア」を描いた後、「（」が単独で半幅左
+    //    (penX - trimmedLeft) に描かれ、後続の "H）" は penX が半幅詰め分だけ進んだ位置から描かれる
+    //    「H」を含む fillText の X - 「（」の fillText X は rawW=10 であり、0.5*rawW=5 ではない
+    const opKana = textOps.find((o) => o.text === "ア" && o.x >= 300);
+    const opOpenH = textOps.find((o) => o.text === "（" && o.x >= 300 && o.x < 400);
+    const opHAfter = textOps.find((o) => o.text === "H）" && o.x >= 300);
+    assert.ok(
+      opKana && opOpenH && opHAfter,
+      `palt open-shift ops: ${textOps.map((o) => `${o.text}@${o.x}`).join(",")}`,
+    );
+    assert.equal(opKana.x, 304); // contentLeft = 300 + pad.left(4)
+    assert.equal(opOpenH.x, 309); // 304 + rawW(10) - trimmed(5): （ の実インクは [314..319] から始まる
+    assert.ok(opOpenH.x < opHAfter.x, "「（」は後続文字より左に描かれる");
+    assert.equal(opHAfter.x, 319);
+    assert.equal(opHAfter.x - opOpenH.x, 10); // rawW (0.5 * rawW = 5 ではない)
+    assert.notEqual(opHAfter.x - opOpenH.x, 5);
   } finally {
     globalThis.OffscreenCanvas = originalOffscreen;
   }
