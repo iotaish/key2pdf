@@ -1490,9 +1490,40 @@
           (isHeader ? "#e2e8f0" : isZebra ? table.bandedFillColor || "#e5e7eb" : "#ffffff");
         ctx.fillStyle = cellFill;
         ctx.fillRect(curX, curY, drawW, drawH);
-        ctx.strokeStyle = customSt?.borderColor || table.borderColor || "#334155";
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(curX, curY, drawW, drawH);
+        // 4辺別の独立した枠線 (borders: { top, right, bottom, left }) があれば辺ごとに描画する
+        const cellBorders = customSt?.borders || cellObj?.borders || null;
+        const hasSideBorders = Boolean(
+          cellBorders &&
+            (cellBorders.top || cellBorders.right || cellBorders.bottom || cellBorders.left),
+        );
+        if (hasSideBorders) {
+          const edges = [
+            ["top", curX, curY, curX + drawW, curY],
+            ["right", curX + drawW, curY, curX + drawW, curY + drawH],
+            ["bottom", curX, curY + drawH, curX + drawW, curY + drawH],
+            ["left", curX, curY, curX, curY + drawH],
+          ];
+          for (const [side, x1, y1, x2, y2] of edges) {
+            const b = cellBorders[side];
+            if (!b || !(Number(b.width) > 0)) continue;
+            ctx.strokeStyle = b.color || "#334155";
+            ctx.lineWidth = Number(b.width);
+            if (Array.isArray(b.dashPattern) && b.dashPattern.length > 0) {
+              ctx.setLineDash(b.dashPattern.map(Number));
+            } else {
+              ctx.setLineDash([]);
+            }
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+          }
+          ctx.setLineDash([]);
+        } else {
+          ctx.strokeStyle = customSt?.borderColor || table.borderColor || "#334155";
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(curX, curY, drawW, drawH);
+        }
 
         const rich = table.richCells?.[r]?.[c] || null;
         const cellFs = Number(cellObj?.fontSize || customSt?.fontSize) || fontSize;
@@ -2651,6 +2682,76 @@
       if (!chart?.series?.length || !chart.categories?.length) return;
       ctx.save();
       const colors = ["#0b9fe8", "#58d52f", "#f5a623", "#9b59b6", "#ef4444", "#14b8a6"];
+      // 実シリーズ色 (抽出時に series[].color へ設定) を優先し、無ければパレットにフォールバック
+      const seriesColor = (idx) => chart.series[idx]?.color || colors[idx % colors.length];
+
+      const showTitle = typeof chart.title === "string" && chart.title !== "" &&
+        chart.showTitle !== false;
+      const legendSeries = chart.showLegend !== false
+        ? chart.series
+          .map((s, i) => ({ name: s?.name, color: seriesColor(i) }))
+          .filter((s) => s.name)
+        : [];
+      const legendPosition = chart.legendPosition || "right";
+      const showValueLabels = chart.showValueLabels === true;
+      const fmtNum = (v) => String(Math.round(Number(v || 0) * 100) / 100);
+
+      const drawTitle = () => {
+        if (!showTitle) return;
+        const titleFs = Math.max(10, Math.min(20, Math.round(obj.height * 0.07)));
+        ctx.fillStyle = "#0f172a";
+        ctx.font = `600 ${titleFs}px ${SANS_FONT_STACK}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillText(chart.title, obj.x + obj.width / 2, obj.y + 4, Math.max(8, obj.width - 8));
+      };
+
+      const drawLegend = () => {
+        if (legendSeries.length === 0) return;
+        const swatch = 10;
+        const lineH = Math.max(14, Math.min(18, Math.round(obj.height * 0.06)));
+        const legendW = Math.min(120, Math.max(56, Math.round(obj.width * 0.24)));
+        const totalH = legendSeries.length * lineH;
+        let lx;
+        let ly;
+        if (legendPosition === "bottom") {
+          lx = obj.x + 8;
+          ly = obj.y + obj.height - totalH - 4;
+        } else if (legendPosition === "left") {
+          lx = obj.x + 6;
+          ly = obj.y + (obj.height - totalH) / 2;
+        } else if (legendPosition === "top") {
+          lx = obj.x + 8;
+          ly = obj.y + (showTitle ? 20 : 4);
+        } else {
+          lx = obj.x + obj.width - legendW;
+          ly = obj.y + (obj.height - totalH) / 2;
+        }
+        ctx.font = `${Math.max(9, lineH - 4)}px ${SANS_FONT_STACK}`;
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "left";
+        legendSeries.forEach((item, i) => {
+          const y = ly + i * lineH;
+          ctx.fillStyle = item.color;
+          ctx.fillRect(lx + 4, y + (lineH - swatch) / 2, swatch, swatch);
+          ctx.fillStyle = "#0f172a";
+          ctx.fillText(
+            String(item.name),
+            lx + 4 + swatch + 4,
+            y + lineH / 2,
+            Math.max(8, legendW - swatch - 12),
+          );
+        });
+      };
+
+      const drawValueLabel = (text, x, y) => {
+        const labelFs = Math.max(8, Math.min(12, Math.round(obj.height * 0.045)));
+        ctx.fillStyle = "#0f172a";
+        ctx.font = `${labelFs}px ${SANS_FONT_STACK}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.fillText(text, x, y - 2);
+      };
 
       if (chart.type === "pie" || chart.type === "donut") {
         const vals = (chart.series[0]?.values || []).map((v) => Math.max(0, Number(v) || 0));
@@ -2674,8 +2775,16 @@
               }
             }
             ctx.closePath();
-            ctx.fillStyle = colors[idx % colors.length];
+            ctx.fillStyle = seriesColor(idx);
             ctx.fill();
+            if (showValueLabels) {
+              const midAngle = (startAngle + endAngle) / 2;
+              drawValueLabel(
+                fmtNum(v),
+                cx + r * 0.65 * Math.cos(midAngle),
+                cy + r * 0.65 * Math.sin(midAngle),
+              );
+            }
             startAngle = endAngle;
           });
           if (chart.type === "donut") {
@@ -2695,6 +2804,8 @@
             ctx.fill();
           }
         }
+        drawTitle();
+        drawLegend();
         ctx.restore();
         return;
       }
@@ -2706,14 +2817,48 @@
         )
         : [];
       const rawMax = Math.max(...values, ...stackedTotals, 0);
-      const maxVal = Math.max(25, Math.ceil(rawMax / 25) * 25);
+      // 値軸の実 min/max (抽出時 valueAxisMin/valueAxisMax) があればそれを使い、無ければ自動レンジ
+      const axisMin = Number.isFinite(chart.valueAxisMin) ? Number(chart.valueAxisMin) : 0;
+      let maxVal = Number.isFinite(chart.valueAxisMax) ? Number(chart.valueAxisMax) : 0;
+      if (!(maxVal > axisMin)) maxVal = Math.max(25, Math.ceil(rawMax / 25) * 25);
+      const axisRange = maxVal - axisMin;
+      const yOf = (val) =>
+        obj.y + obj.height -
+        Math.max(0, Math.min(obj.height, ((Number(val || 0) - axisMin) / axisRange) * obj.height));
 
-      ctx.strokeStyle = "#334155";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(obj.x, obj.y + obj.height);
-      ctx.lineTo(obj.x + obj.width, obj.y + obj.height);
-      ctx.stroke();
+      if (chart.showCategoryAxis !== false) {
+        ctx.strokeStyle = "#334155";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(obj.x, obj.y + obj.height);
+        ctx.lineTo(obj.x + obj.width, obj.y + obj.height);
+        ctx.stroke();
+      }
+
+      // Y軸: 縦軸ライン + 目盛 + スケールラベル
+      if (chart.showValueAxis !== false) {
+        ctx.strokeStyle = "#94a3b8";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(obj.x, obj.y);
+        ctx.lineTo(obj.x, obj.y + obj.height);
+        ctx.stroke();
+        const tickCount = 4;
+        const axisLabelFs = Math.max(8, Math.min(12, Math.round(obj.height * 0.045)));
+        ctx.font = `${axisLabelFs}px ${SANS_FONT_STACK}`;
+        ctx.fillStyle = "#475569";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+        for (let i = 0; i <= tickCount; i++) {
+          const tv = axisMin + (axisRange * i) / tickCount;
+          const ty = yOf(tv);
+          ctx.beginPath();
+          ctx.moveTo(obj.x - 4, ty);
+          ctx.lineTo(obj.x, ty);
+          ctx.stroke();
+          if (chart.showValueAxisLabels !== false) ctx.fillText(fmtNum(tv), obj.x - 6, ty);
+        }
+      }
 
       const groupW = obj.width / chart.categories.length;
       const usableW = groupW * 0.8;
@@ -2723,14 +2868,19 @@
         chart.categories.forEach((_c, cIdx) => {
           chart.series.forEach((series, sIdx) => {
             const val = Number(series.values[cIdx] || 0);
-            const bh = Math.max(0, Math.min(obj.height, (val / maxVal) * obj.height));
-            ctx.fillStyle = colors[sIdx % colors.length];
+            const bh = Math.max(
+              0,
+              Math.min(obj.height, ((val - axisMin) / axisRange) * obj.height),
+            );
+            const bx = obj.x + cIdx * groupW + (groupW - usableW) / 2 + sIdx * barW;
+            ctx.fillStyle = seriesColor(sIdx);
             ctx.fillRect(
-              obj.x + cIdx * groupW + (groupW - usableW) / 2 + sIdx * barW,
+              bx,
               obj.y + obj.height - bh,
               Math.max(2, barW - 2),
               bh,
             );
+            if (showValueLabels) drawValueLabel(fmtNum(val), bx + barW / 2, yOf(val));
           });
         });
       } else if (chart.type === "stackedBar") {
@@ -2739,15 +2889,19 @@
           const bx = obj.x + cIdx * groupW + (groupW - usableW) / 2;
           chart.series.forEach((series, sIdx) => {
             const val = Math.max(0, Number(series.values[cIdx] || 0));
-            const bh = Math.max(0, Math.min(obj.height, (val / maxVal) * obj.height));
-            ctx.fillStyle = colors[sIdx % colors.length];
+            const bh = Math.max(
+              0,
+              Math.min(obj.height, ((val - axisMin) / axisRange) * obj.height),
+            );
+            ctx.fillStyle = seriesColor(sIdx);
             ctx.fillRect(bx, curBottom - bh, Math.max(4, usableW), bh);
+            if (showValueLabels) drawValueLabel(fmtNum(val), bx + usableW / 2, curBottom - bh);
             curBottom -= bh;
           });
         });
       } else if (chart.type === "area") {
         chart.series.forEach((series, sIdx) => {
-          const baseCol = colors[sIdx % colors.length];
+          const baseCol = seriesColor(sIdx);
           ctx.fillStyle = baseCol;
           ctx.globalAlpha = 0.35;
           ctx.beginPath();
@@ -2756,9 +2910,7 @@
           ctx.moveTo(firstX, obj.y + obj.height);
           series.values.forEach((val, idx) => {
             const px = obj.x + idx * groupW + groupW / 2;
-            const py = obj.y + obj.height -
-              Math.max(0, Math.min(obj.height, (Number(val || 0) / maxVal) * obj.height));
-            ctx.lineTo(px, py);
+            ctx.lineTo(px, yOf(val));
           });
           ctx.lineTo(lastX, obj.y + obj.height);
           ctx.closePath();
@@ -2769,28 +2921,30 @@
           ctx.beginPath();
           series.values.forEach((val, idx) => {
             const px = obj.x + idx * groupW + groupW / 2;
-            const py = obj.y + obj.height -
-              Math.max(0, Math.min(obj.height, (Number(val || 0) / maxVal) * obj.height));
+            const py = yOf(val);
             if (idx === 0) ctx.moveTo(px, py);
             else ctx.lineTo(px, py);
+            if (showValueLabels) drawValueLabel(fmtNum(val), px, py);
           });
           ctx.stroke();
         });
       } else {
         chart.series.forEach((series, sIdx) => {
-          ctx.strokeStyle = colors[sIdx % colors.length];
+          ctx.strokeStyle = seriesColor(sIdx);
           ctx.lineWidth = 3;
           ctx.beginPath();
           series.values.forEach((val, idx) => {
             const px = obj.x + idx * groupW + groupW / 2;
-            const py = obj.y + obj.height -
-              Math.max(0, Math.min(obj.height, (Number(val || 0) / maxVal) * obj.height));
+            const py = yOf(val);
             if (idx === 0) ctx.moveTo(px, py);
             else ctx.lineTo(px, py);
+            if (showValueLabels) drawValueLabel(fmtNum(val), px, py);
           });
           ctx.stroke();
         });
       }
+      drawTitle();
+      drawLegend();
       ctx.restore();
     }
 

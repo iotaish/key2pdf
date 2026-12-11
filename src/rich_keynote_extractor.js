@@ -1561,6 +1561,20 @@
     if (strokeBorder?.color) {
       next.borderColor = toRgba(strokeBorder.color) || next.borderColor;
     }
+    // 4辺別の罫線 (実スキーマ: #10 topStroke / #11 rightStroke / #12 bottomStroke / #13 leftStroke,
+    // 旧形式 #4-#7 deprecated*Stroke は .stroke をフォールバックで読む)
+    const sideStrokes = {
+      top: cp.topStroke || cp.deprecatedTopStroke?.stroke,
+      right: cp.rightStroke || cp.deprecatedRightStroke?.stroke,
+      bottom: cp.bottomStroke || cp.deprecatedBottomStroke?.stroke,
+      left: cp.leftStroke || cp.deprecatedLeftStroke?.stroke,
+    };
+    const borders = { ...(next.borders || {}) };
+    for (const [side, stroke] of Object.entries(sideStrokes)) {
+      const parsedBorder = parseCellStroke(stroke);
+      if (parsedBorder) borders[side] = parsedBorder;
+    }
+    if (Object.keys(borders).length > 0) next.borders = borders;
     return next;
   }
 
@@ -1615,6 +1629,399 @@
       else break;
     }
     return null;
+  }
+
+  /**
+   * 可変長 varint を BigInt としてデコードする (TSP.Reference.identifier は uint64 のため)
+   * @param {Uint8Array} bytes
+   * @param {{ offset: number }} state
+   * @returns {bigint}
+   */
+  function decodeVarintBig(bytes, state) {
+    let val = 0n;
+    let shift = 0n;
+    while (state.offset < bytes.length && shift < 70n) {
+      const b = bytes[state.offset++];
+      val += BigInt(b & 0x7f) << shift;
+      if (!(b & 0x80)) return val;
+      shift += 7n;
+    }
+    return val;
+  }
+
+  /**
+   * protobuf wire value をスキップする
+   * @param {Uint8Array} bytes
+   * @param {{ offset: number }} st
+   * @param {number} wireType
+   */
+  function skipWireValue(bytes, st, wireType) {
+    if (wireType === 0) decodeVarintBig(bytes, st);
+    else if (wireType === 1) st.offset += 8;
+    else if (wireType === 2) st.offset += Number(decodeVarintBig(bytes, st));
+    else if (wireType === 5) st.offset += 4;
+    else throw new Error(`unsupported wireType: ${wireType}`);
+  }
+
+  /**
+   * TSP.Reference バイナリから identifier 文字列を取り出す (実スキーマ: #1 identifier uint64)
+   * @param {Uint8Array} bytes
+   * @returns {string | null}
+   */
+  function parseReferenceId(bytes) {
+    const st = { offset: 0 };
+    while (st.offset < bytes.length) {
+      const tag = decodeVarintBig(bytes, st);
+      const fieldNo = Number(tag >> 3n);
+      const wireType = Number(tag & 7n);
+      if (fieldNo === 1 && wireType === 0) return String(decodeVarintBig(bytes, st));
+      skipWireValue(bytes, st, wireType);
+    }
+    return null;
+  }
+
+  /**
+   * TSP.SparseReferenceArray バイナリを [{ index, id }] へ展開する
+   * (実スキーマ: #2 entries[] { #1 index uint32, #2 reference TSP.Reference })
+   * @param {Uint8Array} bytes
+   * @returns {Array<{ index: number | null, id: string | null }>}
+   */
+  function parseSparseReferences(bytes) {
+    const result = [];
+    const st = { offset: 0 };
+    while (st.offset < bytes.length) {
+      const tag = decodeVarintBig(bytes, st);
+      const fieldNo = Number(tag >> 3n);
+      const wireType = Number(tag & 7n);
+      if (fieldNo === 2 && wireType === 2) {
+        const len = Number(decodeVarintBig(bytes, st));
+        const entry = bytes.subarray(st.offset, st.offset + len);
+        st.offset += len;
+        const es = { offset: 0 };
+        let index = 0; // proto3 の暗黙デフォルト (index=0 は省略されうる)
+        let id = null;
+        while (es.offset < entry.length) {
+          const etag = decodeVarintBig(entry, es);
+          const ef = Number(etag >> 3n);
+          const ew = Number(etag & 7n);
+          if (ef === 1 && ew === 0) index = Number(decodeVarintBig(entry, es));
+          else if (ef === 2 && ew === 2) {
+            const elen = Number(decodeVarintBig(entry, es));
+            id = parseReferenceId(entry.subarray(es.offset, es.offset + elen));
+            es.offset += elen;
+          } else skipWireValue(entry, es, ew);
+        }
+        result.push({ index, id });
+      } else skipWireValue(bytes, st, wireType);
+    }
+    return result;
+  }
+
+  /**
+   * TSCH.RectArchive (または TSP.Point/TSP.Size) バイナリを手動デコードする
+   * (実スキーマ: #1 origin/size { #1 x-or-width double, #2 y-or-height double })
+   * @param {Uint8Array} bytes
+   * @returns {{ a: number, b: number } | null}
+   */
+  function parsePointOrSize(bytes) {
+    const st = { offset: 0 };
+    let a = NaN;
+    let b = NaN;
+    while (st.offset < bytes.length) {
+      const tag = decodeVarintBig(bytes, st);
+      const fieldNo = Number(tag >> 3n);
+      const wireType = Number(tag & 7n);
+      // TSP.Point/TSP.Size は float (wireType 5) だが double (wireType 1) も許容する
+      if ((fieldNo === 1 || fieldNo === 2) && wireType === 1 && st.offset + 8 <= bytes.length) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset + st.offset, 8);
+        st.offset += 8;
+        if (fieldNo === 1) a = view.getFloat64(0, true);
+        else b = view.getFloat64(0, true);
+      } else if (
+        (fieldNo === 1 || fieldNo === 2) && wireType === 5 && st.offset + 4 <= bytes.length
+      ) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset + st.offset, 4);
+        st.offset += 4;
+        if (fieldNo === 1) a = view.getFloat32(0, true);
+        else b = view.getFloat32(0, true);
+      } else skipWireValue(bytes, st, wireType);
+    }
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+    return { a, b };
+  }
+
+  /**
+   * TSCH.ChartArchive バイナリ (5021 の unknown field #10000 内) を手動ウォークする
+   * 実スキーマ: #1 chartType / #3 legendFrame (TSCH.RectArchive) / #9 chartStyle / #10 chartNonStyle /
+   * #11 legendStyle / #12 legendNonStyle / #13-#16 axis style+nonstyle refs[] /
+   * #17 seriesThemeStyles refs[] / #18 seriesPrivateStyles / #19 seriesNonStyles (SparseReferenceArray)
+   * @param {Uint8Array} payload
+   * @returns {object}
+   */
+  function parseChartArchive(payload) {
+    const out = {
+      chartType: null,
+      legendFrame: null,
+      chartNonStyleId: null,
+      valueAxisStyleIds: [],
+      valueAxisNonStyleIds: [],
+      categoryAxisStyleIds: [],
+      categoryAxisNonStyleIds: [],
+      seriesThemeStyleIds: [],
+      seriesPrivateStyles: [],
+      seriesNonStyles: [],
+    };
+    const st = { offset: 0 };
+    while (st.offset < payload.length) {
+      const tag = decodeVarintBig(payload, st);
+      const fieldNo = Number(tag >> 3n);
+      const wireType = Number(tag & 7n);
+      if (wireType === 0) {
+        const v = decodeVarintBig(payload, st);
+        if (fieldNo === 1) out.chartType = Number(v);
+        continue;
+      }
+      if (wireType !== 2) {
+        skipWireValue(payload, st, wireType);
+        continue;
+      }
+      const len = Number(decodeVarintBig(payload, st));
+      const sub = payload.subarray(st.offset, st.offset + len);
+      st.offset += len;
+      if (fieldNo === 3) {
+        // TSCH.RectArchive: #1 origin (TSP.Point), #2 size (TSP.Size)
+        const rs = { offset: 0 };
+        let origin = null;
+        let size = null;
+        while (rs.offset < sub.length) {
+          const rtag = decodeVarintBig(sub, rs);
+          const rf = Number(rtag >> 3n);
+          const rw = Number(rtag & 7n);
+          if (rw === 2) {
+            const rlen = Number(decodeVarintBig(sub, rs));
+            const rsub = sub.subarray(rs.offset, rs.offset + rlen);
+            rs.offset += rlen;
+            if (rf === 1) origin = parsePointOrSize(rsub);
+            else if (rf === 2) size = parsePointOrSize(rsub);
+          } else skipWireValue(sub, rs, rw);
+        }
+        if (origin && size) {
+          out.legendFrame = { x: origin.a, y: origin.b, width: size.a, height: size.b };
+        }
+      } else if ([9, 10, 11, 12, 13, 14, 15, 16, 17].includes(fieldNo)) {
+        const id = parseReferenceId(sub);
+        if (fieldNo === 10) out.chartNonStyleId = id;
+        else if (fieldNo === 13) out.valueAxisStyleIds.push(id);
+        else if (fieldNo === 14) out.valueAxisNonStyleIds.push(id);
+        else if (fieldNo === 15) out.categoryAxisStyleIds.push(id);
+        else if (fieldNo === 16) out.categoryAxisNonStyleIds.push(id);
+        else if (fieldNo === 17) out.seriesThemeStyleIds.push(id);
+      } else if (fieldNo === 18) out.seriesPrivateStyles = parseSparseReferences(sub);
+      else if (fieldNo === 19) out.seriesNonStyles = parseSparseReferences(sub);
+    }
+    return out;
+  }
+
+  /**
+   * 5021 の unknown field #10000 から length-prefixed ChartArchive ペイロードを取り出す
+   * @param {object} chartDrawableData
+   * @returns {Uint8Array | null}
+   */
+  function getChartArchivePayload(chartDrawableData) {
+    const unknownSym = Object.getOwnPropertySymbols(chartDrawableData || {}).find((s) =>
+      String(s).includes("protobuf-ts/unknown")
+    );
+    const unknownFields = unknownSym ? chartDrawableData[unknownSym] : null;
+    const f10000 = Array.isArray(unknownFields)
+      ? unknownFields.find((f) => f?.no === 10000 && f?.wireType === 2)
+      : null;
+    if (!(f10000?.data instanceof Uint8Array)) return null;
+    const st = { offset: 0 };
+    const len = decodeVarintFrom(f10000.data, st);
+    return f10000.data.subarray(st.offset, st.offset + len);
+  }
+
+  /**
+   * オブジェクト ID から指定型のメッセージ data を解決する
+   * @param {Map<string, object>} un
+   * @param {string | null | undefined} id
+   * @param {Set<number>} types
+   * @returns {object | null}
+   */
+  function resolveArchiveData(un, id, types) {
+    if (!id) return null;
+    const entry = un.get(String(id));
+    if (!entry) return null;
+    for (const m of entry.messages || []) {
+      if (m?.data && types.has(m?.info?.type)) return m.data;
+    }
+    return null;
+  }
+
+  /**
+   * TSCH.ChartDrawableArchive (5021) の実スタイル情報を抽出する
+   * helpers.parseChart が返すのは { type, categories, series } のみなので、
+   * unknown field #10000 内の TSCH.ChartArchive とそこから参照される
+   * PreUFF style/nonstyle アーカイブ (5011/5012/5014/5015/5016) を別途解決する
+   * @param {Map<string, object>} un
+   * @param {object} chartDrawableData復号済み 5021 data (decoded 5021 message)
+   * @param {number} width
+   * @param {number} height
+   * @param {string | null} chartType
+   * @returns {object}
+   */
+  function extractChartDetails(un, chartDrawableData, width, height, chartType) {
+    const details = {};
+    let parsed = null;
+    try {
+      const payload = getChartArchivePayload(chartDrawableData);
+      parsed = payload ? parseChartArchive(payload) : null;
+    } catch {
+      parsed = null;
+    }
+    if (!parsed) return details;
+
+    // 凡例フレーム (ChartArchive #3 legendFrame) → 位置
+    if (parsed.legendFrame) {
+      details.legendFrame = parsed.legendFrame;
+      const w = Number(width) || 0;
+      const h = Number(height) || 0;
+      const cx = parsed.legendFrame.x + parsed.legendFrame.width / 2;
+      const cy = parsed.legendFrame.y + parsed.legendFrame.height / 2;
+      if (w > 0 && h > 0) {
+        details.legendPosition = cx >= w * 0.5
+          ? "right"
+          : cx < w * 0.25
+          ? "left"
+          : cy >= h * 0.5
+          ? "bottom"
+          : "top";
+      } else {
+        details.legendPosition = "right";
+      }
+    }
+
+    // チャート非スタイル (5014: tschchartinfodefaulttitle #10 / showlegend #11 / showtitle #13)
+    const nonStyle = resolveArchiveData(un, parsed.chartNonStyleId, new Set([5014, 5023]));
+    if (nonStyle) {
+      const titleStr = nonStyle.tschchartinfodefaulttitle || nonStyle.title;
+      if (typeof titleStr === "string" && titleStr) details.title = titleStr;
+      const showLegend = nonStyle.tschchartinfodefaultshowlegend ?? nonStyle.showLegend;
+      if (typeof showLegend === "boolean") details.showLegend = showLegend;
+      const showTitle = nonStyle.tschchartinfodefaultshowtitle ?? nonStyle.showTitle;
+      if (typeof showTitle === "boolean") details.showTitle = showTitle;
+    }
+    // drawable の title (TSD.DrawableArchive #10 → TSWP storage) もタイトル候補にする
+    const titleRefId = refId(chartDrawableData?.super?.title);
+    if (!details.title && titleRefId) {
+      const rich = extractRichText(un, titleRefId, {});
+      if (rich?.plainText) details.title = rich.plainText;
+    }
+    if (details.title && details.showTitle === undefined) {
+      details.showTitle = chartDrawableData?.super?.titleHidden !== true;
+    }
+
+    // 軸: valueAxisStyles (5012 tschchartaxisvalueshowaxis #25) / categoryAxisStyles (#67)
+    for (const id of parsed.valueAxisStyleIds) {
+      const sd = resolveArchiveData(un, id, new Set([5012, 5026]));
+      if (sd && typeof sd.tschchartaxisvalueshowaxis === "boolean") {
+        details.showValueAxis = sd.tschchartaxisvalueshowaxis;
+        break;
+      }
+    }
+    for (const id of parsed.categoryAxisStyleIds) {
+      const sd = resolveArchiveData(un, id, new Set([5012, 5026]));
+      if (sd && typeof sd.tschchartaxiscategoryshowaxis === "boolean") {
+        details.showCategoryAxis = sd.tschchartaxiscategoryshowaxis;
+        break;
+      }
+    }
+    // 値軸の user min/max (5016 tschchartaxisdefaultusermin #11 / usermax #12 → ChartsNSNumberDoubleArchive #1)
+    for (const id of parsed.valueAxisNonStyleIds) {
+      const nd = resolveArchiveData(un, id, new Set([5016, 5027]));
+      if (!nd) continue;
+      if (Number.isFinite(nd.tschchartaxisdefaultusermin?.numberArchive)) {
+        details.valueAxisMin = Number(nd.tschchartaxisdefaultusermin.numberArchive);
+      }
+      if (Number.isFinite(nd.tschchartaxisdefaultusermax?.numberArchive)) {
+        details.valueAxisMax = Number(nd.tschchartaxisdefaultusermax.numberArchive);
+      }
+      if (typeof nd.tschchartaxisvalueshowlabels === "boolean") {
+        details.showValueAxisLabels = nd.tschchartaxisvalueshowlabels;
+      }
+      if (typeof nd.tschchartaxiscategoryshowlabels === "boolean") {
+        details.showCategoryAxisLabels = nd.tschchartaxiscategoryshowlabels;
+      }
+    }
+
+    // シリーズ実色: seriesPrivateStyles (#18) + seriesThemeStyles (#17) → 5011 fill
+    const styleEntries = [...parsed.seriesPrivateStyles];
+    parsed.seriesThemeStyleIds.forEach((id, idx) => {
+      if (id && !styleEntries.some((e) => e.index === idx)) styleEntries.push({ index: idx, id });
+    });
+    const seriesColors = [];
+    for (const e of styleEntries) {
+      if (e?.id == null || e?.index == null) continue;
+      const sd = resolveArchiveData(un, e.id, new Set([5011, 5028]));
+      if (!sd) continue;
+      let fill = null;
+      if (chartType === "area") fill = sd.tschchartseriesareafill;
+      else if (chartType === "pie" || chartType === "donut") fill = sd.tschchartseriespiefill;
+      else if (chartType === "bar" || chartType === "stackedBar") {
+        fill = sd.tschchartseriesbarfill || sd.tschchartseriescolumnfill;
+      }
+      fill = fill || sd.tschchartseriesdefaultfill || sd.fill || null;
+      let color = fill ? parseFillArchive(fill).fillColor : null;
+      if (!color && chartType === "line" && sd.tschchartserieslinestroke?.color) {
+        color = toRgba(sd.tschchartserieslinestroke.color);
+      }
+      if (color) seriesColors[e.index] = color;
+    }
+    if (seriesColors.some(Boolean)) details.seriesColors = seriesColors;
+
+    // データラベル: seriesNonStyles (#19) → 5015 の showvaluelabels 系フィールド
+    const labelFieldByType = {
+      bar: "tschchartseriesbarshowvaluelabels",
+      stackedBar: "tschchartseriesbarshowvaluelabels",
+      line: "tschchartserieslineshowvaluelabels",
+      area: "tschchartseriesareashowvaluelabels",
+      pie: "tschchartseriespieshowvaluelabels",
+      donut: "tschchartseriespieshowvaluelabels",
+    };
+    const labelField = labelFieldByType[chartType] || "tschchartseriesdefaultshowvaluelabels";
+    for (const e of parsed.seriesNonStyles) {
+      if (e?.id == null) continue;
+      const nd = resolveArchiveData(un, e.id, new Set([5015, 5029]));
+      if (!nd) continue;
+      const flag = nd[labelField] ?? nd.tschchartseriesdefaultshowvaluelabels;
+      if (flag === true) {
+        details.showValueLabels = true;
+        break;
+      }
+    }
+    return details;
+  }
+
+  /**
+   * TSD.StrokeArchive をセル罫線として正規化する
+   * 実スキーマ: #1 color (TSP.Color) / #2 width (double) / #6 pattern (TSD.StrokePatternArchive)
+   * pattern.type: 0=TSDPattern(dash) / 1=TSDSolidPattern / 2=TSDEmptyPattern(非表示)
+   * @param {object | null | undefined} stroke
+   * @returns {{ color: string, width: number, dashPattern: number[] | null } | null}
+   */
+  function parseCellStroke(stroke) {
+    if (!stroke || typeof stroke !== "object") return null;
+    const patternType = Number(stroke.pattern?.type ?? 1);
+    if (patternType === 2) return null; // TSDEmptyPattern は罫線なし
+    const width = Number(stroke.width || 0);
+    if (!(width > 0)) return null;
+    const color = toRgba(stroke.color) || "#000000";
+    let dashPattern = null;
+    if (patternType !== 1 && Array.isArray(stroke.pattern?.pattern)) {
+      const arr = stroke.pattern.pattern.map(Number).filter((n) => n > 0);
+      if (arr.length > 0) dashPattern = arr;
+    }
+    return { color, width, dashPattern };
   }
 
   function decodeCellId(cellIdObj) {
@@ -2076,6 +2483,14 @@
             const chart = helpers.parseChart(data);
             if (chart) {
               const detailedType = detectDetailedChartType(data);
+              const baseChart = detailedType ? { ...chart, type: detailedType } : chart;
+              const details = extractChartDetails(un, data, resolvedW, resolvedH, baseChart.type);
+              const { seriesColors, ...chartExtra } = details;
+              if (Array.isArray(seriesColors) && seriesColors.some(Boolean)) {
+                baseChart.series = baseChart.series.map((s, i) =>
+                  seriesColors[i] ? { ...s, color: seriesColors[i] } : s
+                );
+              }
               items.push({
                 id: drawableId,
                 kind: "chart",
@@ -2085,7 +2500,7 @@
                 width: resolvedW,
                 height: resolvedH,
                 angle: pos.angleDeg,
-                chart: detailedType ? { ...chart, type: detailedType } : chart,
+                chart: { ...baseChart, ...chartExtra },
               });
             }
             return;
@@ -2174,11 +2589,21 @@
                     ...rowCs,
                     ...colCs,
                   };
+                  // 4辺別罫線は辺単位で継承マージする (base → row → col の順に上書き)
+                  const mergedBorders = {};
+                  for (const src of [baseCs, rowCs, colCs]) {
+                    if (src?.borders && typeof src.borders === "object") {
+                      Object.assign(mergedBorders, src.borders);
+                    }
+                  }
+                  if (Object.keys(mergedBorders).length > 0) merged.borders = mergedBorders;
+                  else delete merged.borders;
                   if (Object.keys(merged).length === 0) return null;
                   hasAnyCustomStyle = true;
                   return {
                     fillColor: merged.fillColor || null,
                     borderColor: merged.borderColor || null,
+                    borders: merged.borders || null,
                     color: merged.color || null,
                     fontSize: merged.fontSize || null,
                     fontName: merged.fontName || null,

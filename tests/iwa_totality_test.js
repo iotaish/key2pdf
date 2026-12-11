@@ -3547,3 +3547,277 @@ Deno.test("Spec Table Banding/RichText: TableStyleArchive(6003) bandedRows/bande
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("Wire Spec: TSCH グラフ実スタイル(シリーズ色/タイトル/軸範囲/凡例/データラベル)の実バイナリ抽出と描画を検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    // 5021 の unknown field #10000 内 TSCH.ChartArchive に legendFrame #3 と
+    // style/nonstyle 参照 (#10, #13-15, #18, #19) を実スキーマどおり埋め込む
+    const chartBin = encodeChartDrawableBinary(rt, {
+      chartType: 1,
+      categories: ["Q1", "Q2"],
+      series: [{ name: "国内", values: [10, 50] }, { name: "海外", values: [20, 30] }],
+      drawableData: {
+        super: { geometry: { position: { x: 100, y: 100 }, size: { width: 400, height: 240 } } },
+      },
+      chartExtra: {
+        legendFrame: { origin: { x: 320, y: 20 }, size: { width: 90, height: 50 } },
+        chartNonStyle: ref(700),
+        valueAxisStyles: [ref(702)],
+        valueAxisNonstyles: [ref(701)],
+        categoryAxisStyles: [ref(702)],
+        seriesPrivateStyles: {
+          count: 2,
+          entries: [{ index: 0, reference: ref(703) }, { index: 1, reference: ref(704) }],
+        },
+        seriesNonStyles: { entries: [{ index: 0, reference: ref(705) }] },
+      },
+    });
+
+    const iwa = buildIwaBytes(rt, [
+      {
+        id: 1,
+        messages: [{
+          type: 2,
+          data: { size: { width: 1280, height: 720 }, slideTree: { slides: [ref(2)] } },
+        }],
+      },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(20)] } }] },
+      { id: 20, messages: [{ type: 5021, binary: chartBin }] },
+      // 5014 ChartNonStyleArchive: tschchartinfodefaulttitle #10 / showlegend #11 / showtitle #13
+      {
+        id: 700,
+        messages: [{
+          type: 5014,
+          data: {
+            tschchartinfodefaulttitle: "売上推移",
+            tschchartinfodefaultshowlegend: true,
+            tschchartinfodefaultshowtitle: true,
+          },
+        }],
+      },
+      // 5016 ChartAxisNonStyleArchive: usermin #11 / usermax #12 (ChartsNSNumberDoubleArchive)
+      {
+        id: 701,
+        messages: [{
+          type: 5016,
+          data: {
+            tschchartaxisdefaultusermin: { numberArchive: 0 },
+            tschchartaxisdefaultusermax: { numberArchive: 100 },
+            tschchartaxisvalueshowlabels: true,
+          },
+        }],
+      },
+      // 5012 ChartAxisStyleArchive: valueshowaxis #25 / categoryshowaxis #67
+      {
+        id: 702,
+        messages: [{
+          type: 5012,
+          data: { tschchartaxisvalueshowaxis: true, tschchartaxiscategoryshowaxis: true },
+        }],
+      },
+      // 5011 ChartSeriesStyleArchive: barfill #10 / defaultfill #50
+      {
+        id: 703,
+        messages: [{
+          type: 5011,
+          data: { tschchartseriesbarfill: { color: { r: 1, g: 0, b: 0, a: 1 } } },
+        }],
+      },
+      {
+        id: 704,
+        messages: [{
+          type: 5011,
+          data: { tschchartseriesdefaultfill: { color: { r: 0, g: 0, b: 1, a: 1 } } },
+        }],
+      },
+      // 5015 ChartSeriesNonStyleArchive: barshowvaluelabels #12
+      { id: 705, messages: [{ type: 5015, data: { tschchartseriesbarshowvaluelabels: true } }] },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Index/Slide.iwa": iwa } });
+
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const chart = doc.scenes[0].items.find((i) => i.kind === "chart");
+    assert.ok(chart);
+    assert.equal(chart.chart.type, "bar");
+    assert.deepEqual(chart.chart.categories, ["Q1", "Q2"]);
+    // タイトル / 凡例
+    assert.equal(chart.chart.title, "売上推移");
+    assert.equal(chart.chart.showTitle, true);
+    assert.equal(chart.chart.showLegend, true);
+    assert.equal(chart.chart.legendPosition, "right");
+    assert.deepEqual(chart.chart.legendFrame, { x: 320, y: 20, width: 90, height: 50 });
+    // 軸
+    assert.equal(chart.chart.showValueAxis, true);
+    assert.equal(chart.chart.showCategoryAxis, true);
+    assert.equal(chart.chart.valueAxisMin, 0);
+    assert.equal(chart.chart.valueAxisMax, 100);
+    // データラベル
+    assert.equal(chart.chart.showValueLabels, true);
+    // シリーズ実色
+    assert.equal(chart.chart.series[0].color, "rgba(255, 0, 0, 1)");
+    assert.equal(chart.chart.series[1].color, "rgba(0, 0, 255, 1)");
+    assert.deepEqual(chart.chart.series[0].values, [10, 50]);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+    // タイトル・凡例名・Y軸目盛ラベル・データラベルの描画
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "売上推移"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "国内"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "海外"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "100"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "0"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "50"));
+    // シリーズ実色の棒グラフ fillRect
+    assert.ok(ops.some((o) => o.type === "fillRect" && o.fillStyle === "rgba(255, 0, 0, 1)"));
+    assert.ok(ops.some((o) => o.type === "fillRect" && o.fillStyle === "rgba(0, 0, 255, 1)"));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("Wire Spec: TST.CellStyleArchive(6004) の4辺別罫線を実バイナリで抽出し辺ごとにCanvas描画する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const row0 = encodeTstTileRowCells([{ kind: "string", stringId: 1 }]);
+
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(30)] } }] },
+      {
+        id: 30,
+        messages: [{
+          type: 6000,
+          data: {
+            super: { geometry: { position: { x: 50, y: 60 }, size: { width: 300, height: 80 } } },
+            tableModel: ref(31),
+          },
+        }],
+      },
+      {
+        id: 31,
+        messages: [{
+          type: 6001,
+          data: {
+            numberOfRows: 1,
+            numberOfColumns: 1,
+            bodyCellStyle: ref(40),
+            baseDataStore: {
+              stringTable: ref(32),
+              tiles: { tileSize: 256, tiles: [{ tileid: 0, tile: ref(33) }] },
+            },
+          },
+        }],
+      },
+      {
+        id: 32,
+        messages: [{
+          type: 6005,
+          data: {
+            listType: 1,
+            nextListID: 2,
+            entries: [{ key: 1, refcount: 1, string: "ヘッダ" }],
+          },
+        }],
+      },
+      {
+        id: 33,
+        messages: [{
+          type: 6002,
+          data: {
+            rowInfos: [{
+              tileRowIndex: 0,
+              cellCount: 1,
+              storageVersion: 5,
+              cellStorageBuffer: row0.cellStorageBuffer,
+              cellOffsets: row0.cellOffsets,
+            }],
+          },
+        }],
+      },
+      {
+        id: 40,
+        messages: [{
+          type: 6004,
+          data: {
+            cellProperties: {
+              // top: 太線ソリッド赤 / bottom: 破線黒 / left: width=0 → null / right: pattern.type=2 → null
+              topStroke: { color: { r: 1, g: 0, b: 0, a: 1 }, width: 4, pattern: { type: 1 } },
+              rightStroke: { color: { r: 0, g: 0, b: 1, a: 1 }, width: 2, pattern: { type: 2 } },
+              bottomStroke: {
+                color: { r: 0, g: 0, b: 0, a: 1 },
+                width: 1.5,
+                pattern: { type: 0, pattern: [6, 4] },
+              },
+              leftStroke: { color: { r: 0, g: 1, b: 0, a: 1 }, width: 0, pattern: { type: 1 } },
+            },
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Index/Slide.iwa": iwa } });
+
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const tbl = doc.scenes[0].items.find((i) => i.kind === "table");
+    assert.ok(tbl);
+    assert.deepEqual(tbl.rows, [["ヘッダ"]]);
+    const cs = tbl.cellStyles[0][0];
+    assert.ok(cs);
+    // 従来の borderColor は先頭の有効ストローク (top) を維持
+    assert.equal(cs.borderColor, "rgba(255, 0, 0, 1)");
+    // 4辺別罫線: width=0 / pattern.type=2 の辺は null (left/right は含まれない)
+    assert.deepEqual(cs.borders, {
+      top: { color: "rgba(255, 0, 0, 1)", width: 4, dashPattern: null },
+      bottom: { color: "rgba(0, 0, 0, 1)", width: 1.5, dashPattern: [6, 4] },
+    });
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+    // 辺ごとの stroke: top(赤・幅4) と bottom(黒・幅1.5・dash) の2本のみ、strokeRect は使われない
+    const strokes = ops.filter((o) => o.type === "stroke");
+    assert.equal(strokes.length, 2);
+    assert.equal(strokes[0].strokeStyle, "rgba(255, 0, 0, 1)");
+    assert.equal(strokes[0].lineWidth, 4);
+    assert.equal(strokes[1].strokeStyle, "rgba(0, 0, 0, 1)");
+    assert.equal(strokes[1].lineWidth, 1.5);
+    assert.equal(ops.filter((o) => o.type === "strokeRect").length, 0);
+    // top 辺 (50,60)-(350,60) / bottom 辺 (50,140)-(350,140)
+    assert.ok(ops.some((o) => o.type === "moveTo" && o.x === 50 && o.y === 60));
+    assert.ok(ops.some((o) => o.type === "lineTo" && o.x === 350 && o.y === 60));
+    assert.ok(ops.some((o) => o.type === "moveTo" && o.x === 50 && o.y === 140));
+    assert.ok(ops.some((o) => o.type === "lineTo" && o.x === 350 && o.y === 140));
+    // bottom 辺の dash [6,4] と描画後のリセット
+    assert.ok(
+      ops.some((o) =>
+        o.type === "setLineDash" && o.dash.length === 2 && o.dash[0] === 6 && o.dash[1] === 4
+      ),
+    );
+    const dashIdx = ops.findIndex((o) => o.type === "setLineDash" && o.dash[0] === 6);
+    assert.ok(ops.slice(dashIdx).some((o) => o.type === "setLineDash" && o.dash.length === 0));
+    // left/right の緑・青ストロークは描画されない
+    assert.ok(!ops.some((o) => o.type === "stroke" && o.strokeStyle === "rgba(0, 255, 0, 1)"));
+    assert.ok(!ops.some((o) => o.type === "stroke" && o.strokeStyle === "rgba(0, 0, 255, 1)"));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
