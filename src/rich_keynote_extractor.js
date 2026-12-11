@@ -1351,13 +1351,28 @@
     }
 
     if (ebps?.subpaths?.length) {
-      const elements = convertEditableSubpaths(ebps.subpaths);
+      let elements = convertEditableSubpaths(ebps.subpaths);
       if (elements.length > 0) {
+        let natW = Number(ebps.naturalSize?.width || targetW);
+        let natH = Number(ebps.naturalSize?.height || targetH);
+        // bezierPathSource と同様に、実曲線外接矩形を基準座標とする
+        // (editableBezier のノード座標が naturalSize と異なる座標系で保持される場合があるため)
+        const bbox = computeExactPathBBox(elements);
+        if (bbox) {
+          if (Math.abs(bbox.minX) > 1e-4 || Math.abs(bbox.minY) > 1e-4) {
+            elements = elements.map((el) => ({
+              ...el,
+              points: el.points.map((pt) => ({ x: pt.x - bbox.minX, y: pt.y - bbox.minY })),
+            }));
+          }
+          if (bbox.width > 1e-4) natW = bbox.width;
+          if (bbox.height > 1e-4) natH = bbox.height;
+        }
         return {
           isConnection: false,
           elements,
-          naturalWidth: Number(ebps.naturalSize?.width || targetW),
-          naturalHeight: Number(ebps.naturalSize?.height || targetH),
+          naturalWidth: natW,
+          naturalHeight: natH,
           targetWidth: targetW,
           targetHeight: targetH,
           horizontalFlip: Boolean(pathsource.horizontalFlip),
