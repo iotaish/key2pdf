@@ -215,7 +215,15 @@
     };
   }
 
-  function recalibrateConnectionElements(elements, originX, originY, fromBounds, toBounds) {
+  function recalibrateConnectionElements(
+    elements,
+    originX,
+    originY,
+    fromBounds,
+    toBounds,
+    anchorMarginFrom = 5,
+    anchorMarginTo = 5,
+  ) {
     const list = elements || [];
     const absOf = (p) => ({ x: originX + Number(p?.x || 0), y: originY + Number(p?.y || 0) });
     let total = 0;
@@ -234,10 +242,18 @@
 
     const fromCenter = getBoxCenter(fromBounds);
     const toCenter = getBoxCenter(toBounds);
-    const p0New = fromCenter && Math.hypot(fromCenter.x - p0Old.x, fromCenter.y - p0Old.y) > 5
+    const fromAlreadyAnchored = Boolean(
+      fromBounds && isPointInsideBox(p0Old.x, p0Old.y, fromBounds, anchorMarginFrom),
+    );
+    const toAlreadyAnchored = Boolean(
+      toBounds && isPointInsideBox(pLastOld.x, pLastOld.y, toBounds, anchorMarginTo),
+    );
+    const p0New = fromCenter && !fromAlreadyAnchored &&
+        Math.hypot(fromCenter.x - p0Old.x, fromCenter.y - p0Old.y) > 5
       ? fromCenter
       : p0Old;
-    const pLastNew = toCenter && Math.hypot(toCenter.x - pLastOld.x, toCenter.y - pLastOld.y) > 5
+    const pLastNew = toCenter && !toAlreadyAnchored &&
+        Math.hypot(toCenter.x - pLastOld.x, toCenter.y - pLastOld.y) > 5
       ? toCenter
       : pLastOld;
     if (p0New === p0Old && pLastNew === pLastOld) return null;
@@ -364,12 +380,16 @@
       }));
     }
 
+    const fromAnchorMargin = Math.max(5, (Number(item.pathInfo?.outsetFrom) || 0) + 2);
+    const toAnchorMargin = Math.max(5, (Number(item.pathInfo?.outsetTo) || 0) + 2);
     const recalibrated = recalibrateConnectionElements(
       elements,
       item.x,
       item.y,
       item.fromBounds,
       item.toBounds,
+      fromAnchorMargin,
+      toAnchorMargin,
     );
     if (recalibrated) elements = recalibrated;
 
