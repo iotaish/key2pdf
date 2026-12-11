@@ -652,3 +652,144 @@ Deno.test("CanvasRenderer: 線スタイル × 描画要素の直交組み合わ�
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("RichKeynoteExtractor & CanvasRenderer: smartStroke の追加ブラシプロファイルと parameterValues / patternOffsetDistance を反映する", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: {
+          size: { width: 1280, height: 720 },
+          slideTree: { slides: [{ identifier: "n1" }] },
+        },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{
+        info: { type: 5 },
+        data: { drawablesZOrder: [{ identifier: "shp1" }] },
+      }],
+    }],
+    ["shp1", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 80, y: 80 }, size: { width: 220, height: 80 } },
+            },
+            style: { identifier: "st1" },
+          },
+        },
+      }],
+    }],
+    ["k1", { messages: [{ info: { type: 100 }, data: { string: "roughness" } }] }],
+    ["v1", { messages: [{ info: { type: 101 }, data: { doubleValue: 1.8 } }] }],
+    ["k2", { messages: [{ info: { type: 100 }, data: { string: "grainDensity" } }] }],
+    ["v2", { messages: [{ info: { type: 101 }, data: { doubleValue: 0.2 } }] }],
+    ["st1", {
+      messages: [{
+        info: { type: 3015 },
+        data: {
+          shapeProperties: {
+            stroke: {
+              color: { r: 0.1, g: 0.3, b: 0.7, a: 1 },
+              width: 8,
+              smartStroke: {
+                strokeName: "Watercolor",
+                randomSeed: 5,
+                patternOffsetDistance: 4.5,
+                parameterValues: {
+                  entries: [
+                    { key: { identifier: "k1" }, value: { identifier: "v1" } },
+                    { key: { identifier: "k2" }, value: { identifier: "v2" } },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      }],
+    }],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => undefined,
+          readZipBytes: () => Promise.resolve(new Uint8Array()),
+          detectMime: () => "image/png",
+          parseChart: () => undefined,
+          parseTableRows: () => [],
+        },
+      });
+    },
+  };
+
+  try {
+    const doc = await globalThis.Key2Pdf.RichKeynoteExtractor.extractDocument(
+      new Uint8Array([1, 2, 3]),
+    );
+    const shp = doc.scenes[0].items.find((i) => i.id === "shp1");
+    assert.deepEqual(shp.shapeStyle.smartStroke.parameterValues, {
+      roughness: 1.8,
+      grainDensity: 0.2,
+    });
+
+    // Watercolor (4パス+下地1 = 5 strokes) と Calligraphy (2パス+下地1 = 3 strokes) で異なるプロファイルが使われる
+    const res1 = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res1.ok, true);
+    const wcStrokes = ops.filter((o) => o.type === "stroke");
+    const wcRects = ops.filter((o) => o.type === "rect");
+    assert.equal(wcStrokes.length, 5);
+    assert.ok(wcStrokes[1].lineWidth > 4.5, "Watercolor widthSpread が反映されること");
+
+    ops.length = 0;
+    const resCalligraphy = await CanvasRenderer.renderDocumentToPdf({
+      scenes: [{
+        width: 800,
+        height: 600,
+        items: [{
+          id: "cal",
+          kind: "shape",
+          zIndex: 0,
+          x: 80,
+          y: 80,
+          width: 220,
+          height: 80,
+          shapeStyle: {
+            strokeColor: "rgba(0, 0, 0, 1)",
+            strokeWidth: 8,
+            smartStroke: { strokeName: "CalligraphyPen", randomSeed: 5 },
+          },
+        }],
+      }],
+    });
+    assert.equal(resCalligraphy.ok, true);
+    const calStrokes = ops.filter((o) => o.type === "stroke");
+    assert.equal(calStrokes.length, 3);
+    assert.ok(calStrokes[1].globalAlpha > wcStrokes[1].globalAlpha);
+
+    // patternOffsetDistance が異なるとグレイン配置が変化する
+    ops.length = 0;
+    shp.shapeStyle.smartStroke.patternOffsetDistance = 12.5;
+    await CanvasRenderer.renderDocumentToPdf(doc);
+    const wcRectsMoved = ops.filter((o) => o.type === "rect");
+    assert.notDeepEqual(wcRects, wcRectsMoved);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});

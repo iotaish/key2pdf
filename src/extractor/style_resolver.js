@@ -242,12 +242,65 @@
     return null;
   }
 
+  function resolveArchiveScalarValue(nodeOrVal, un) {
+    if (nodeOrVal === null || nodeOrVal === undefined) return undefined;
+    if (
+      typeof nodeOrVal === "number" || typeof nodeOrVal === "string" ||
+      typeof nodeOrVal === "boolean"
+    ) {
+      return nodeOrVal;
+    }
+    const id = refId(nodeOrVal);
+    const target = id && un?.get ? un.get(id)?.messages?.[0]?.data : nodeOrVal;
+    if (!target || typeof target !== "object") return undefined;
+    for (
+      const k of [
+        "string",
+        "text",
+        "name",
+        "key",
+        "doubleValue",
+        "floatValue",
+        "intValue",
+        "boolValue",
+        "value",
+      ]
+    ) {
+      const v = target[k];
+      if (typeof v === "number" || typeof v === "string" || typeof v === "boolean") {
+        return v;
+      }
+    }
+    return undefined;
+  }
+
+  function resolveSmartStrokeParameters(pv, un) {
+    if (!pv || typeof pv !== "object") return null;
+    const out = {};
+    if (Array.isArray(pv.entries)) {
+      for (const entry of pv.entries) {
+        const k = resolveArchiveScalarValue(entry?.key, un);
+        const v = resolveArchiveScalarValue(entry?.value, un);
+        if (typeof k === "string" && k && v !== undefined) {
+          out[k] = v;
+        }
+      }
+    } else {
+      for (const [k, rawV] of Object.entries(pv)) {
+        const v = resolveArchiveScalarValue(rawV, un);
+        if (k && v !== undefined) out[k] = v;
+      }
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  }
+
   /**
    * TSD.StrokeArchive を3値正規化する (undefined=未設定/継承, null=TSDEmptyPattern 明示クリア, obj=有効)
    * @param {object | null | undefined} stroke
+   * @param {Map<string, object> | null} [un]
    * @returns {object | null | undefined}
    */
-  function parseStrokeArchive(stroke) {
+  function parseStrokeArchive(stroke, un = null) {
     if (!stroke || typeof stroke !== "object") return undefined;
     const patternType = stroke.pattern?.type;
     if (patternType === 2) return null;
@@ -265,6 +318,7 @@
     let smartStroke;
     if (stroke.smartStroke && typeof stroke.smartStroke === "object") {
       const ss = stroke.smartStroke;
+      const paramValues = resolveSmartStrokeParameters(ss.parameterValues, un);
       smartStroke = {
         strokeName: typeof ss.strokeName === "string" && ss.strokeName ? ss.strokeName : null,
         randomSeed: Number.isFinite(ss.randomSeed) ? Number(ss.randomSeed) : null,
@@ -272,6 +326,9 @@
           ? Number(ss.patternOffsetDistance)
           : null,
       };
+      if (paramValues) {
+        smartStroke.parameterValues = paramValues;
+      }
     }
 
     return {
@@ -378,7 +435,7 @@
               resolved.fillImage = parsedFill.fillImage;
             }
             if (sp.stroke && typeof sp.stroke === "object") {
-              const parsedStroke = parseStrokeArchive(sp.stroke);
+              const parsedStroke = parseStrokeArchive(sp.stroke, un);
               if (parsedStroke === null) {
                 resolved.strokeWidth = 0;
                 resolved.strokeColor = null;
