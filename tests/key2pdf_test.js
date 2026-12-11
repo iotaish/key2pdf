@@ -4201,3 +4201,394 @@ Deno.test("CanvasRenderer: テーブルセルの4辺別枠線を辺ごとに色�
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("RichKeynoteExtractor (実Protobufワイヤ): ColumnStyleArchive の多段組 (equalColumns/nonEqualColumns/columnsNull) を抽出する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+  const ref = (id) => ({ identifier: BigInt(id) });
+
+  try {
+    const iwa = buildIwaBytes(rt, [
+      {
+        id: 1,
+        messages: [{
+          type: 2,
+          data: {
+            size: { width: 1920, height: 1080 },
+            slideTree: { slides: [ref(2)] },
+          },
+        }],
+      },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(10), isHidden: false } }] },
+      {
+        id: 9,
+        messages: [{
+          type: 9,
+          data: { slideProperties: { fill: { color: { r: 1, g: 1, b: 1, a: 1 } } } },
+        }],
+      },
+      {
+        id: 10,
+        messages: [{
+          type: 5,
+          data: { style: ref(9), drawablesZOrder: [ref(20), ref(22), ref(24)] },
+        }],
+      },
+      {
+        id: 300,
+        messages: [{
+          type: 2025,
+          data: { super: { shapeProperties: { fill: { color: { r: 1, g: 1, b: 1, a: 1 } } } } },
+        }],
+      },
+      // 等幅3段組 (count=3, gap=16) + verticalAlignment/padding/continuous
+      {
+        id: 20,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 100, y: 100 }, size: { width: 600, height: 300 } },
+              },
+              style: ref(300),
+            },
+            ownedStorage: ref(21),
+            isTextBox: true,
+          },
+        }],
+      },
+      {
+        id: 21,
+        messages: [{
+          type: 2001,
+          data: {
+            text: ["本文テキスト"],
+            tableLayoutStyle: { entries: [{ characterIndex: 0, object: ref(40) }] },
+          },
+        }],
+      },
+      {
+        id: 40,
+        messages: [{
+          type: 2024,
+          data: {
+            columnProperties: {
+              verticalAlignment: 1,
+              padding: { top: 8, right: 6, bottom: 12, left: 6 },
+              continuous: true,
+              columns: { equalColumns: { count: 3, gap: 16 } },
+            },
+          },
+        }],
+      },
+      // 個別幅段組 (first + following[{gap, width}])
+      {
+        id: 22,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 100, y: 450 }, size: { width: 600, height: 200 } },
+              },
+              style: ref(300),
+            },
+            ownedStorage: ref(23),
+            isTextBox: true,
+          },
+        }],
+      },
+      {
+        id: 23,
+        messages: [{
+          type: 2001,
+          data: {
+            text: ["個別幅本文"],
+            tableLayoutStyle: { entries: [{ characterIndex: 0, object: ref(41) }] },
+          },
+        }],
+      },
+      {
+        id: 41,
+        messages: [{
+          type: 2024,
+          data: {
+            columnProperties: {
+              columns: {
+                nonEqualColumns: {
+                  first: 200,
+                  following: [{ gap: 10, width: 180 }, { gap: 12, width: 160 }],
+                },
+              },
+            },
+          },
+        }],
+      },
+      // columnsNull=true は明示的な段組なし
+      {
+        id: 24,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 100, y: 700 }, size: { width: 600, height: 100 } },
+              },
+              style: ref(300),
+            },
+            ownedStorage: ref(25),
+            isTextBox: true,
+          },
+        }],
+      },
+      {
+        id: 25,
+        messages: [{
+          type: 2001,
+          data: {
+            text: ["段組なし"],
+            tableLayoutStyle: { entries: [{ characterIndex: 0, object: ref(42) }] },
+          },
+        }],
+      },
+      {
+        id: 42,
+        messages: [{
+          type: 2024,
+          data: { columnProperties: { columnsNull: true } },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Document.iwa": iwa } });
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    assert.equal(doc.scenes.length, 1);
+
+    // 等幅段組: count/gap が欠落なく保持され、既存の verticalAlign/padding 上書きも維持
+    const txtEq = doc.scenes[0].items.find((i) => i.id === "text-20");
+    assert.ok(txtEq);
+    assert.deepEqual(txtEq.columns, { mode: "equal", count: 3, gap: 16 });
+    assert.equal(txtEq.columnContinuous, true);
+    assert.equal(txtEq.verticalAlign, "middle");
+    assert.deepEqual(txtEq.padding, { top: 8, right: 6, bottom: 12, left: 6 });
+
+    // 個別幅段組: first と following[{gap, width}] が保持される
+    const txtNeq = doc.scenes[0].items.find((i) => i.id === "text-22");
+    assert.ok(txtNeq);
+    assert.deepEqual(txtNeq.columns, {
+      mode: "nonEqual",
+      first: 200,
+      following: [{ gap: 10, width: 180 }, { gap: 12, width: 160 }],
+    });
+
+    // columnsNull は段組なし (null) として保持される
+    const txtNull = doc.scenes[0].items.find((i) => i.id === "text-24");
+    assert.ok(txtNull);
+    assert.equal(txtNull.columns, null);
+
+    // 描画・PDF 化まで一気通貫で通ること
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    assert.equal(pdfRes.pageCount, 1);
+    assert.ok(ops.some((o) => o.type === "fillText"));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: ColumnStyle 多段組の段流し込み描画と PDF 透明テキスト層の座標一致を検証する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    // ボックス x=100 w=420、padding 0、2段組 gap=20 -> 各段幅 200、段1 X=100、段2 X=320
+    // 20px で 1文字 10px -> 1段 20文字/行。90文字 -> 5行 (20,20,20,20,10)
+    // 行高 37.72px、ボックス高 120 -> 段1 に 3行 (113.16px)、段2 に 2行 流し込まれる
+    const longText = "あ".repeat(90);
+    const doc = {
+      scenes: [{
+        id: "slide-1",
+        slideNumber: 1,
+        width: 1000,
+        height: 800,
+        background: { fillColor: "rgba(255, 255, 255, 1)", fillGradient: null },
+        items: [{
+          id: "txtCols",
+          kind: "text",
+          zIndex: 0,
+          x: 100,
+          y: 100,
+          resolvedX: 100,
+          resolvedY: 100,
+          width: 420,
+          height: 120,
+          geomWidth: 420,
+          geomHeight: 120,
+          hasExplicitBox: true,
+          align: "left",
+          verticalAlign: "top",
+          padding: { top: 0, right: 0, bottom: 0, left: 0 },
+          columns: { mode: "equal", count: 2, gap: 20 },
+          paragraphs: [{
+            align: "left",
+            lineHeight: 1.2,
+            fontSize: 20,
+            runs: [{ text: longText, fontSize: 20, color: "rgba(0, 0, 0, 1)" }],
+          }],
+        }],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const textOps = ops.filter((o) => o.type === "fillText");
+    // 段1 (X=100) に 3行、段2 (X=320) に 2行
+    const col0Ops = textOps.filter((o) => o.x === 100);
+    const col1Ops = textOps.filter((o) => o.x === 320);
+    assert.equal(col0Ops.length, 3, `col0 ops: ${textOps.map((o) => `${o.x},${o.y}`).join(" ")}`);
+    assert.equal(col1Ops.length, 2, `col1 ops: ${textOps.map((o) => `${o.x},${o.y}`).join(" ")}`);
+    // 段ごとに上から順に並ぶ (行高 37.72px)
+    assert.ok(Math.abs(col0Ops[1].y - col0Ops[0].y - 37.72) < 0.01);
+    assert.ok(Math.abs(col0Ops[2].y - col0Ops[1].y - 37.72) < 0.01);
+    assert.ok(Math.abs(col1Ops[1].y - col1Ops[0].y - 37.72) < 0.01);
+    // 段2 の先頭行は段1 の先頭行と同じ Y (段の上端から開始)
+    assert.ok(Math.abs(col0Ops[0].y - col1Ops[0].y) < 0.01);
+    // 折り返しは段幅 200 (20文字) 基準: 各行 20文字 (最終行のみ 10文字)
+    assert.equal(col0Ops[0].text.length, 20);
+    assert.equal(col1Ops[1].text.length, 10);
+
+    // PDF 透明テキスト層 (Tm) の座標がキャンバス描画と一致する (scaleX=scaleY=0.5, hPt=400)
+    const pdfLatin1 = new TextDecoder("latin1").decode(res.pdfBytes);
+    const fmt = (n) => Number(n).toFixed(2).replace(/\.00$/, "");
+    for (const op of [...col0Ops, ...col1Ops]) {
+      const expectedX = fmt(op.x * 0.5);
+      const expectedY = fmt(400 - op.y * 0.5);
+      assert.ok(
+        pdfLatin1.includes(`1 0 0 1 ${expectedX} ${expectedY} Tm\n`),
+        `missing Tm for fillText at (${op.x}, ${op.y}): expected 1 0 0 1 ${expectedX} ${expectedY} Tm`,
+      );
+    }
+    // 段2 の Tm X は 320*0.5=160 であり段1 (50) と区別できる
+    assert.ok(pdfLatin1.includes("1 0 0 1 160 "), "column 2 Tm x should be 160");
+    assert.ok(pdfLatin1.includes("1 0 0 1 50 "), "column 1 Tm x should be 50");
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 背景なしの淡色文字を自動暗転せずデータ通りの色で描画する (issue #26)", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        id: "slide-1",
+        slideNumber: 1,
+        width: 1000,
+        height: 600,
+        // 白背景・図形背景なし -> hasBackground=false のケース
+        background: { fillColor: "rgba(255, 255, 255, 1)", fillGradient: null },
+        items: [{
+          id: "txtLight",
+          kind: "text",
+          zIndex: 0,
+          x: 100,
+          y: 100,
+          resolvedX: 100,
+          resolvedY: 100,
+          width: 500,
+          height: 100,
+          geomWidth: 500,
+          geomHeight: 100,
+          hasExplicitBox: true,
+          align: "left",
+          verticalAlign: "top",
+          padding: { top: 4, right: 4, bottom: 4, left: 4 },
+          paragraphs: [{
+            align: "left",
+            lineHeight: 1.2,
+            fontSize: 20,
+            // 輝度 230 > 205 の淡色 (従来は 0.45 倍に暗転されていた)
+            runs: [{ text: "淡色テキスト", fontSize: 20, color: "rgba(230, 230, 230, 1)" }],
+          }],
+        }],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const op = ops.find((o) => o.type === "fillText" && o.text === "淡色テキスト");
+    assert.ok(op);
+    assert.equal(op.fillStyle, "rgba(230, 230, 230, 1)");
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 上部1行見出しのフォントサイズを自動縮小せずデータ通りに描画する (issue #26)", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        id: "slide-1",
+        slideNumber: 1,
+        width: 1000,
+        height: 600,
+        background: { fillColor: "rgba(255, 255, 255, 1)", fillGradient: null },
+        items: [{
+          id: "txtHeader",
+          kind: "text",
+          zIndex: 0,
+          x: 50,
+          y: 40, // boxTop < 90
+          resolvedX: 50,
+          resolvedY: 40,
+          width: 900, // wrapWidth = 892 > 400
+          height: 80,
+          geomWidth: 900,
+          geomHeight: 80,
+          hasExplicitBox: true,
+          align: "left",
+          verticalAlign: "top",
+          padding: { top: 4, right: 4, bottom: 4, left: 4 },
+          plainText: "あ".repeat(50), // 50文字*20px = 1000px > headerLimit 882 -> 旧実装は 0.88 倍に縮小
+          paragraphs: [{
+            align: "left",
+            lineHeight: 1.2,
+            fontSize: 40,
+            runs: [{ text: "あ".repeat(50), fontSize: 40, color: "rgba(0, 0, 0, 1)" }],
+          }],
+        }],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const headerOps = ops.filter((o) => o.type === "fillText" && o.y < 120);
+    assert.ok(headerOps.length >= 1);
+    // 0.88 倍自動縮小が外れ、全行がデータ通りの 40px で描画される
+    for (const op of headerOps) {
+      assert.ok(
+        op.font.startsWith("40px"),
+        `header font should stay 40px, got ${op.font}`,
+      );
+    }
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
