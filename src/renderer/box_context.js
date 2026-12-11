@@ -380,6 +380,94 @@
   }
 
   /**
+   * ポリライン群の外接矩形を算出する
+   * @param {Array<Array<{ x: number, y: number }>>} polylines
+   * @returns {{ minX: number, minY: number, maxX: number, maxY: number } | null}
+   */
+  function computePolylinesBounds(polylines) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const pl of polylines || []) {
+      for (const pt of pl || []) {
+        if (!Number.isFinite(pt?.x) || !Number.isFinite(pt?.y)) continue;
+        if (pt.x < minX) minX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+    }
+    if (!Number.isFinite(minX)) return null;
+    return { minX, minY, maxX, maxY };
+  }
+
+  /**
+   * 塗りつぶし矢尻等の閉領域に smartStroke（チョーク等の粒状かすれと輪郭ブラシ）を描画する
+   * 呼び出し前に ctx 上で対象パスがトレース済みである前提
+   * @param {object} ctx
+   * @param {Array<Array<{ x: number, y: number }>>} polylines
+   * @param {object} style
+   * @param {string} [overrideColor]
+   * @returns {boolean}
+   */
+  function drawSmartStrokeFilledRegion(ctx, polylines, style, overrideColor) {
+    if (!hasActiveSmartStroke(style) || !Array.isArray(polylines) || polylines.length === 0) {
+      return false;
+    }
+    const bounds = computePolylinesBounds(polylines);
+    if (!bounds) return false;
+    const bw = Math.max(0, bounds.maxX - bounds.minX);
+    const bh = Math.max(0, bounds.maxY - bounds.minY);
+    if (bw <= 1e-6 && bh <= 1e-6) return false;
+
+    const w = Math.max(1.5, Number(style.strokeWidth) || 2);
+    const color = overrideColor || style.strokeColor || "#000000";
+    const profile = resolveSmartStrokeProfile(style.smartStroke.strokeName);
+    const rng = createSmartStrokeRng(
+      hashSmartStrokeSeed(style.smartStroke.strokeName, style.smartStroke.randomSeed) ^ 0x9e3779b9,
+    );
+    const baseAlpha = Number.isFinite(Number(ctx.globalAlpha)) ? Number(ctx.globalAlpha) : 1;
+
+    ctx.save();
+    if (typeof ctx.clip === "function") {
+      ctx.clip();
+    }
+    ctx.fillStyle = color;
+    ctx.globalAlpha = baseAlpha * Math.max(0.28, 0.56 - profile.gapProb * 1.4);
+    ctx.fill();
+
+    if (typeof ctx.rect === "function") {
+      const cell = Math.max(1.3, Math.min(2.2, w * 0.25), Math.max(bw, bh) / 36);
+      const skipProb = Math.min(0.45, profile.gapProb * 1.4);
+      ctx.globalAlpha = baseAlpha * 0.88;
+      ctx.beginPath();
+      for (let gy = bounds.minY; gy <= bounds.maxY; gy += cell) {
+        for (let gx = bounds.minX; gx <= bounds.maxX; gx += cell) {
+          if (rng() < skipProb) continue;
+          const jx = (rng() * 2 - 1) * cell * 0.35;
+          const jy = (rng() * 2 - 1) * cell * 0.35;
+          const rw = cell * (0.65 + rng() * 0.5);
+          const rh = cell * (0.65 + rng() * 0.5);
+          ctx.rect(gx + jx, gy + jy, rw, rh);
+        }
+      }
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.globalAlpha = baseAlpha;
+
+    const edgeWidth = Math.max(1.5, Math.min(w * 0.45, 4));
+    drawSmartStrokeBrush(
+      ctx,
+      polylines,
+      { ...style, strokeWidth: edgeWidth, strokeColor: color },
+      color,
+    );
+    return true;
+  }
+
+  /**
    * 放射グラデーションの start/end (TSD.TransformGradientArchive) を描画ボックスへ写像する
    */
   function mapGradientPoint(pt, rx, ry, absW, absH, baseNaturalSize) {
@@ -516,6 +604,7 @@
     smartStrokeDashPattern,
     hasActiveSmartStroke,
     drawSmartStrokeBrush,
+    drawSmartStrokeFilledRegion,
     resolveStrokeDash,
     applyStrokeStyle,
     clearStrokeDash,
