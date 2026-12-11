@@ -12,6 +12,7 @@
     applyCanvasShadow,
     clearCanvasShadow,
     drawBoxShadowUnderlay,
+    drawFrameBorder,
     strokeCurrentPath,
     strokeRectWithStyle,
     buildCanvasFillStyle,
@@ -22,6 +23,7 @@
   const {
     drawConnectionItem,
     traceShapePath,
+    sampleShapePolylines,
     applyMaskClip,
     drawShapeItem,
   } = root._renderer.shape;
@@ -309,19 +311,41 @@
                   ctx.rotate(toCanvasRadians(maskAngle));
                   ctx.translate(-mcx, -mcy);
                 }
-                if (obj.maskPath) {
-                  traceShapePath(ctx, obj.maskPath, mx, my, mw, mh);
+                const traceMaskPath = obj.maskPath
+                  ? () => traceShapePath(ctx, obj.maskPath, mx, my, mw, mh)
+                  : null;
+                if (ms.frame?.frameName) {
+                  drawFrameBorder(
+                    ctx,
+                    mx,
+                    my,
+                    mw,
+                    mh,
+                    ms.frame,
+                    ms.strokeColor,
+                    ms.strokeWidth,
+                    traceMaskPath,
+                  );
                 } else {
-                  ctx.beginPath();
-                  ctx.rect(mx, my, mw, mh);
+                  if (traceMaskPath) {
+                    traceMaskPath();
+                  } else {
+                    ctx.beginPath();
+                    ctx.rect(mx, my, mw, mh);
+                  }
+                  strokeCurrentPath(
+                    ctx,
+                    ms,
+                    () =>
+                      obj.maskPath ? sampleShapePolylines(obj.maskPath, mx, my, mw, mh) : [[
+                        { x: mx, y: my },
+                        { x: mx + mw, y: my },
+                        { x: mx + mw, y: my + mh },
+                        { x: mx, y: my + mh },
+                        { x: mx, y: my },
+                      ]],
+                  );
                 }
-                strokeCurrentPath(ctx, ms, () => [[
-                  { x: mx, y: my },
-                  { x: mx + mw, y: my },
-                  { x: mx + mw, y: my + mh },
-                  { x: mx, y: my + mh },
-                  { x: mx, y: my },
-                ]]);
                 ctx.restore();
               } else {
                 strokeRectWithStyle(ctx, x, y, w, h, ms);

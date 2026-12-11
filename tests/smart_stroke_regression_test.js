@@ -953,3 +953,127 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: TSD.StrokePatternArchive.count
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("CanvasRenderer: maskRect / maskPath 付き画像の額縁枠線(frame)と非矩形マスク上の smartStroke を描画する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const originalCreateImageBitmap = globalThis.createImageBitmap;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+  globalThis.createImageBitmap = () => Promise.resolve({ width: 200, height: 150, close() {} });
+
+  const diamondMaskPath = {
+    naturalWidth: 100,
+    naturalHeight: 100,
+    elements: [
+      { type: 1, points: [{ x: 50, y: 0 }] },
+      { type: 2, points: [{ x: 100, y: 50 }] },
+      { type: 2, points: [{ x: 50, y: 100 }] },
+      { type: 2, points: [{ x: 0, y: 50 }] },
+      { type: 5, points: [] },
+    ],
+  };
+
+  try {
+    // 1. maskRect のみ画像 + frame (strokeWidth: 0 でも額縁二重枠が描かれる)
+    const resMaskRectFrame = await CanvasRenderer.renderDocumentToPdf({
+      scenes: [{
+        width: 800,
+        height: 600,
+        items: [{
+          id: "img-mask-rect-frame",
+          kind: "image",
+          zIndex: 0,
+          x: 50,
+          y: 50,
+          width: 200,
+          height: 150,
+          bytes: new Uint8Array([137, 80, 78, 71]),
+          mimeType: "image/png",
+          maskRect: { x: 20, y: 10, width: 160, height: 120 },
+          mediaStyle: {
+            strokeColor: "rgba(30, 41, 59, 1)",
+            strokeWidth: 0,
+            frame: { frameName: "Headlines", assetScale: 1 },
+          },
+        }],
+      }],
+    });
+    assert.equal(resMaskRectFrame.ok, true);
+    const rectFrameStrokes = ops.filter((o) => o.type === "strokeRect");
+    assert.equal(rectFrameStrokes.length, 2);
+    assert.equal(rectFrameStrokes[0].x, 70);
+    assert.equal(rectFrameStrokes[0].y, 60);
+    assert.equal(rectFrameStrokes[0].w, 160);
+    assert.equal(rectFrameStrokes[0].h, 120);
+
+    // 2. 非矩形 maskPath 画像 + frame → 外接矩形 strokeRect ではなくマスク輪郭を二重ストロークする
+    ops.length = 0;
+    const resMaskPathFrame = await CanvasRenderer.renderDocumentToPdf({
+      scenes: [{
+        width: 800,
+        height: 600,
+        items: [{
+          id: "img-mask-path-frame",
+          kind: "image",
+          zIndex: 0,
+          x: 50,
+          y: 50,
+          width: 200,
+          height: 150,
+          bytes: new Uint8Array([137, 80, 78, 71]),
+          mimeType: "image/png",
+          maskRect: { x: 10, y: 10, width: 120, height: 120 },
+          maskPath: diamondMaskPath,
+          mediaStyle: {
+            strokeColor: "rgba(30, 41, 59, 1)",
+            strokeWidth: 4,
+            frame: { frameName: "Headlines", assetScale: 1 },
+          },
+        }],
+      }],
+    });
+    assert.equal(resMaskPathFrame.ok, true);
+    assert.equal(ops.filter((o) => o.type === "strokeRect").length, 0);
+    assert.equal(ops.filter((o) => o.type === "stroke").length, 2);
+    assert.ok(ops.some((o) => o.type === "scale" && o.sx < 1 && o.sy < 1));
+
+    // 3. 非矩形 maskPath 画像 + smartStroke(Chalk2) → 矩形角 (60,60) ではなくひし形頂点 (120,60) 沿いにブラシ描画される
+    ops.length = 0;
+    const resMaskPathChalk = await CanvasRenderer.renderDocumentToPdf({
+      scenes: [{
+        width: 800,
+        height: 600,
+        items: [{
+          id: "img-mask-path-chalk",
+          kind: "image",
+          zIndex: 0,
+          x: 50,
+          y: 50,
+          width: 200,
+          height: 150,
+          bytes: new Uint8Array([137, 80, 78, 71]),
+          mimeType: "image/png",
+          maskRect: { x: 10, y: 10, width: 120, height: 120 },
+          maskPath: diamondMaskPath,
+          mediaStyle: {
+            strokeColor: "rgba(237, 34, 13, 1)",
+            strokeWidth: 6,
+            smartStroke: { strokeName: "Chalk2", randomSeed: 3 },
+          },
+        }],
+      }],
+    });
+    assert.equal(resMaskPathChalk.ok, true);
+    const chalkStrokes = ops.filter((o) => o.type === "stroke");
+    assert.ok(chalkStrokes.length >= 4);
+    assert.ok(
+      ops.some((o) => o.type === "moveTo" && Math.abs(o.x - 120) < 3 && Math.abs(o.y - 60) < 3),
+    );
+    assert.ok(
+      !ops.some((o) => o.type === "lineTo" && Math.abs(o.x - 60) < 0.5 && Math.abs(o.y - 60) < 0.5),
+    );
+  } finally {
+    globalThis.createImageBitmap = originalCreateImageBitmap;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
