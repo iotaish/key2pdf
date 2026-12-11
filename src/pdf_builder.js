@@ -163,6 +163,7 @@
 
   function buildFontRegistry(pages) {
     const keyToEntry = new Map();
+    const fallbackByChar = new Map();
     const entries = [];
 
     for (const page of pages) {
@@ -172,15 +173,17 @@
           for (const ce of run.chars || []) {
             const cp = ce.ch?.codePointAt(0);
             if (cp == null || cp < 0x20) continue;
-            const key = `${run.isMono ? 1 : 0}\0${ce.ch}`;
+            const unitWidth = Math.max(
+              0,
+              Math.min(2000, Math.round((Number(ce.width || 0) / fs) * 1000)),
+            );
+            // 同一文字でもフォント種別・実測幅ごとに CID を分け、TJ での過剰な水平補正による語分断を防ぐ
+            const key = `${unitWidth}\0${ce.ch}`;
             if (!keyToEntry.has(key) && entries.length < 64999) {
               const cid = entries.length + 1;
-              const unitWidth = Math.max(
-                0,
-                Math.min(2000, Math.round((Number(ce.width || 0) / fs) * 1000)),
-              );
               const entry = { cid, ch: ce.ch, unitWidth };
               keyToEntry.set(key, entry);
+              if (!fallbackByChar.has(ce.ch)) fallbackByChar.set(ce.ch, entry);
               entries.push(entry);
             }
           }
@@ -194,7 +197,7 @@
       sepCid = entries.length + 1;
       entries.push({ cid: sepCid, ch: " ", unitWidth: 0 });
     }
-    return { keyToEntry, entries, sepCid };
+    return { keyToEntry, fallbackByChar, entries, sepCid };
   }
 
   function escapePdfString(str) {
@@ -294,7 +297,7 @@
     return links;
   }
 
-  function buildPageTextStream(page, wPt, hPt, keyToEntry, sepCid = 0) {
+  function buildPageTextStream(page, wPt, hPt, keyToEntry, fallbackByChar, sepCid = 0) {
     const textLines = page.textLines || [];
     if (textLines.length === 0 || keyToEntry.size === 0) return "";
 
@@ -352,7 +355,11 @@
         };
 
         for (const ce of run.chars) {
-          const entry = keyToEntry.get(`${run.isMono ? 1 : 0}\0${ce.ch}`);
+          const unitWidth = Math.max(
+            0,
+            Math.min(2000, Math.round((Number(ce.width || 0) / fs) * 1000)),
+          );
+          const entry = keyToEntry.get(`${unitWidth}\0${ce.ch}`) || fallbackByChar.get(ce.ch);
           if (!entry) continue;
           lastChar = ce.ch;
           hexBuf += formatHex4(entry.cid);
@@ -424,7 +431,7 @@
         pushAscii(`${objId} 0 obj\n`);
       };
 
-      const { keyToEntry, entries, sepCid } = buildFontRegistry(pages);
+      const { keyToEntry, fallbackByChar, entries, sepCid } = buildFontRegistry(pages);
       const hasTextLayer = entries.length > 0;
 
       pushAscii("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
@@ -479,7 +486,7 @@
         );
 
         const textStream = hasTextLayer
-          ? buildPageTextStream(page, wPtNum, hPtNum, keyToEntry, sepCid)
+          ? buildPageTextStream(page, wPtNum, hPtNum, keyToEntry, fallbackByChar, sepCid)
           : "";
         const contentStream = `q\n${wPt} 0 0 ${hPt} 0 0 cm\n/Im0 Do\nQ\n${textStream}`;
         startObj(contentId);
