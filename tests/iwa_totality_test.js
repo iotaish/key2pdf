@@ -4896,3 +4896,500 @@ Deno.test("Wire E2E: 表セルの3値罫線クリア・無枠抑止・TableStyle
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("Spec Wave 2e: 実Protobuf TST TableStyle(6003)グリッド罫線・StrokeSidecar(6305/6306)・tableNameタイトルを検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(50)] } }] },
+      {
+        id: 40,
+        messages: [{
+          type: 6003,
+          data: {
+            tableProperties: {
+              bandedRows: false,
+              vStrokesVisible: false,
+              hStrokesVisible: true,
+              hrSeparatorVisible: true,
+              tableBorderVisible: true,
+              headerRowSeparatorStroke: {
+                color: { r: 0.8, g: 0.1, b: 0.1, a: 1 },
+                width: 3,
+                pattern: { type: 1 },
+              },
+              tableBodyHorizontalStroke: {
+                color: { r: 0.2, g: 0.4, b: 0.8, a: 1 },
+                width: 1.5,
+                pattern: { type: 1 },
+              },
+            },
+          },
+        }],
+      },
+      {
+        id: 41,
+        messages: [{
+          type: 6306,
+          data: {
+            rowColumnIndex: 1,
+            strokeRuns: [
+              {
+                origin: 0,
+                length: 2,
+                order: 1,
+                stroke: { color: { r: 0.5, g: 0.5, b: 0.5, a: 1 }, width: 1, pattern: { type: 1 } },
+              },
+              {
+                origin: 1,
+                length: 1,
+                order: 5,
+                stroke: { color: { r: 0.1, g: 0.7, b: 0.2, a: 1 }, width: 4, pattern: { type: 1 } },
+              },
+            ],
+          },
+        }],
+      },
+      {
+        id: 42,
+        messages: [{
+          type: 6305,
+          data: {
+            maxOrder: 5,
+            columnCount: 2,
+            rowCount: 3,
+            bottomRowStrokeLayers: [ref(41)],
+          },
+        }],
+      },
+      {
+        id: 43,
+        messages: [{
+          type: 3015,
+          data: {
+            shapeProperties: {
+              fill: { color: { r: 0.1, g: 0.2, b: 0.5, a: 1 } },
+            },
+          },
+        }],
+      },
+      {
+        id: 44,
+        messages: [{
+          type: 2022,
+          data: {
+            charProperties: {
+              fontSize: 20,
+              bold: true,
+              fontColor: { r: 1, g: 1, b: 1, a: 1 },
+            },
+          },
+        }],
+      },
+      {
+        id: 450,
+        messages: [{
+          type: 6005,
+          data: {
+            entries: [
+              { key: 1, string: "H1" },
+              { key: 2, string: "H2" },
+              { key: 3, string: "A1" },
+              { key: 4, string: "A2" },
+              { key: 5, string: "B1" },
+              { key: 6, string: "B2" },
+            ],
+          },
+        }],
+      },
+      {
+        id: 45,
+        messages: [{
+          type: 6002,
+          data: {
+            rowInfos: [
+              {
+                tileRowIndex: 0,
+                ...encodeTstTileRowCells([
+                  { kind: "string", stringId: 1 },
+                  { kind: "string", stringId: 2 },
+                ]),
+              },
+              {
+                tileRowIndex: 1,
+                ...encodeTstTileRowCells([
+                  { kind: "string", stringId: 3 },
+                  { kind: "string", stringId: 4 },
+                ]),
+              },
+              {
+                tileRowIndex: 2,
+                ...encodeTstTileRowCells([
+                  { kind: "string", stringId: 5 },
+                  { kind: "string", stringId: 6 },
+                ]),
+              },
+            ],
+          },
+        }],
+      },
+      {
+        id: 46,
+        messages: [{
+          type: 6001,
+          data: {
+            tableStyle: ref(40),
+            strokeSidecar: ref(42),
+            numberOfRows: 3,
+            numberOfColumns: 2,
+            numberOfHeaderRows: 1,
+            tableNameEnabled: true,
+            tableName: "月次推移",
+            tableNameHeight: 36,
+            tableNameBorderEnabled: true,
+            tableNameShapeStyle: ref(43),
+            tableNameStyle: ref(44),
+            baseDataStore: {
+              stringTable: ref(450),
+              tiles: { tileSize: 256, tiles: [{ tileid: 0, tile: ref(45) }] },
+            },
+          },
+        }],
+      },
+      {
+        id: 50,
+        messages: [{
+          type: 6000,
+          data: {
+            super: {
+              geometry: { position: { x: 80, y: 100 }, size: { width: 400, height: 216 } },
+            },
+            tableModel: ref(46),
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Document.iwa": iwa } });
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const tbl = doc.scenes[0].items.find((i) => i.kind === "table");
+    assert.ok(tbl);
+    assert.equal(tbl.tableNameEnabled, true);
+    assert.equal(tbl.tableName, "月次推移");
+    assert.equal(tbl.tableNameHeight, 36);
+    assert.equal(tbl.tableNameBorderEnabled, true);
+    // bodyTargetH = 216 - 36 = 180 -> 3 rows of 60
+    assert.equal(Math.round(tbl.rowHeights.reduce((s, h) => s + h, 0)), 180);
+    // Header bottom = headerRowSeparatorStroke (width 3)
+    assert.equal(tbl.cellStyles[0][0].borders.bottom.width, 3);
+    // Interior vertical suppressed by vStrokesVisible: false
+    assert.equal(tbl.cellStyles[1][0].borders.right, undefined);
+    // StrokeSidecar order 5 wins on (1, 1) bottom border (width 4) over order 1 (width 1)
+    assert.equal(tbl.cellStyles[1][0].borders.bottom.width, 1);
+    assert.equal(tbl.cellStyles[1][1].borders.bottom.width, 4);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "月次推移"));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("Spec Wave 2f: 実Protobuf ImageArchive(3005)調整画像・InstantAlpha・Movie(3007)audioOnly・ImageFill.tint・phase・ContactShadowを検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const originalCreateImageBitmap = globalThis.createImageBitmap;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+  globalThis.createImageBitmap = () => Promise.resolve({ width: 64, height: 64, close() {} });
+
+  try {
+    const rawPng = makeMinimalPngBytes();
+    const adjustedPng = concatBytes([rawPng, new Uint8Array([1, 2, 3, 4])]);
+    const audioPng = concatBytes([rawPng, new Uint8Array([5, 6, 7])]);
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(60), ref(61), ref(62)] } }] },
+      {
+        id: 50,
+        messages: [{
+          type: 3015,
+          data: {
+            shapeProperties: {
+              fill: {
+                image: {
+                  imagedata: { identifier: 201 },
+                  technique: 3,
+                  tint: { r: 1, g: 0, b: 0, a: 0.25 },
+                },
+              },
+              stroke: {
+                color: { r: 0, g: 0, b: 0, a: 1 },
+                width: 2,
+                pattern: { type: 0, phase: 4.5, pattern: [10, 4] },
+              },
+              shadow: {
+                type: 1,
+                isEnabled: true,
+                color: { r: 0, g: 0, b: 0, a: 0.5 },
+                radius: 6,
+                contactShadow: { height: 0.25, offset: 8 },
+              },
+            },
+          },
+        }],
+      },
+      {
+        id: 60,
+        messages: [{
+          type: 3005,
+          data: {
+            super: {
+              geometry: { position: { x: 50, y: 60 }, size: { width: 120, height: 90 } },
+            },
+            data: { identifier: 201 },
+            adjustedImageData: { identifier: 202 },
+            instantAlphaPath: {
+              elements: [
+                { type: 1, points: [{ x: 10, y: 10 }] },
+                { type: 2, points: [{ x: 110, y: 10 }] },
+                { type: 2, points: [{ x: 110, y: 80 }] },
+                { type: 5, points: [] },
+              ],
+            },
+          },
+        }],
+      },
+      {
+        id: 61,
+        messages: [{
+          type: 3007,
+          data: {
+            super: {
+              geometry: { position: { x: 220, y: 60 }, size: { width: 100, height: 100 } },
+            },
+            audioOnly: true,
+            audioOnlyImageData: { identifier: 203 },
+          },
+        }],
+      },
+      {
+        id: 62,
+        messages: [{
+          type: 3004,
+          data: {
+            super: {
+              geometry: { position: { x: 400, y: 60 }, size: { width: 160, height: 100 } },
+            },
+            style: ref(50),
+            strokePatternOffsetDistance: 3.5,
+            pathsource: {
+              bezierPathSource: {
+                naturalSize: { width: 160, height: 100 },
+                path: {
+                  elements: [
+                    { type: 1, points: [{ x: 0, y: 0 }] },
+                    { type: 2, points: [{ x: 160, y: 0 }] },
+                    { type: 2, points: [{ x: 160, y: 100 }] },
+                    { type: 2, points: [{ x: 0, y: 100 }] },
+                    { type: 5, points: [] },
+                  ],
+                },
+              },
+            },
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, {
+      iwaFiles: { "Document.iwa": iwa },
+      extraFiles: {
+        "Data/raw-201.png": rawPng,
+        "Data/adj-202.png": adjustedPng,
+        "Data/audio-203.png": audioPng,
+      },
+    });
+
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const items = doc.scenes[0].items;
+    const imgItem = items.find((i) => i.kind === "image" && i.instantAlphaPath);
+    assert.ok(imgItem);
+    assert.equal(imgItem.bytes.length, adjustedPng.length);
+    const audioItem = items.find((i) => i.kind === "image" && !i.instantAlphaPath);
+    assert.ok(audioItem);
+    assert.equal(audioItem.bytes.length, audioPng.length);
+    const shpItem = items.find((i) => i.kind === "shape");
+    assert.ok(shpItem);
+    assert.equal(shpItem.shapeStyle.fillImage.tint, "rgba(255, 0, 0, 0.25)");
+    assert.equal(shpItem.shapeStyle.dashOffset, 3.5);
+    assert.equal(shpItem.shapeStyle.shadow.type, "contact");
+    assert.equal(shpItem.shapeStyle.shadow.contactHeight, 0.25);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+    assert.ok(ops.some((o) => o.type === "ellipse" && o.y === 168));
+    assert.ok(ops.some((o) => o.type === "fillRect" && o.fillStyle === "rgba(255, 0, 0, 0.25)"));
+    assert.ok(ops.some((o) => o.type === "stroke" && o.lineDashOffset === 3.5));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+    globalThis.createImageBitmap = originalCreateImageBitmap;
+  }
+});
+
+Deno.test("Spec Wave 2g: 実Protobuf TSWP グラデ文字・単語装飾・段落罫線・タブ揃え+decimalTab・List幾何・RubyField(2042)を検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(80)] } }] },
+      {
+        id: 70,
+        messages: [{
+          type: 2023,
+          data: {
+            labelTypes: [1],
+            indents: [0],
+            textIndents: [24],
+            geometries: [{ scale: 0.75, baselineOffset: 3.5, scaleWithText: true }],
+          },
+        }],
+      },
+      {
+        id: 71,
+        messages: [{
+          type: 2022,
+          data: {
+            charProperties: { fontSize: 20 },
+            paraProperties: {
+              listStyle: ref(70),
+              borders: 3,
+              ruleWidth: 2,
+              ruleOffset: { x: 4, y: 2 },
+              stroke: {
+                color: { r: 0, g: 0.5, b: 1, a: 1 },
+                width: 2,
+                pattern: { type: 1 },
+              },
+              decimalTab: ".",
+              tabs: {
+                tabs: [
+                  { position: 260, alignment: 3, leader: "." },
+                ],
+              },
+            },
+          },
+        }],
+      },
+      {
+        id: 72,
+        messages: [{
+          type: 2021,
+          data: {
+            charProperties: {
+              underline: 1,
+              wordUnderline: true,
+              strikethru: 1,
+              wordStrikethru: true,
+              tsdFill: {
+                gradient: {
+                  type: 0,
+                  stops: [
+                    { color: { r: 1, g: 0, b: 0, a: 1 }, fraction: 0 },
+                    { color: { r: 0, g: 0, b: 1, a: 1 }, fraction: 1 },
+                  ],
+                },
+              },
+            },
+          },
+        }],
+      },
+      {
+        id: 73,
+        messages: [{
+          type: 2042,
+          data: { rubyText: "かんじ" },
+        }],
+      },
+      {
+        id: 75,
+        messages: [{
+          type: 2001,
+          data: {
+            text: ["漢字 foo\t12.5"],
+            tableParaStyle: { entries: [{ characterIndex: 0, object: ref(71) }] },
+            tableCharStyle: {
+              entries: [{ characterIndex: 0, object: ref(72) }, { characterIndex: 8 }],
+            },
+            tableListStyle: { entries: [{ characterIndex: 0, object: ref(70) }] },
+            tableParaData: { entries: [{ characterIndex: 0, first: 0 }] },
+            tableRubyfield: {
+              entries: [{ characterIndex: 0, object: ref(73) }, { characterIndex: 2 }],
+            },
+          },
+        }],
+      },
+      {
+        id: 80,
+        messages: [{
+          type: 2011,
+          data: {
+            isTextBox: true,
+            super: {
+              geometry: { position: { x: 100, y: 100 }, size: { width: 500, height: 200 } },
+            },
+            ownedStorage: ref(75),
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Document.iwa": iwa } });
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const txt = doc.scenes[0].items.find((i) => i.kind === "text");
+    assert.ok(txt);
+    const p = txt.paragraphs[0];
+    assert.equal(p.paraBorders, 3);
+    assert.equal(p.decimalTab, ".");
+    assert.equal(p.listMarkerGeometry.scale, 0.75);
+    assert.equal(p.listMarkerGeometry.baselineOffset, 3.5);
+    assert.equal(p.runs[0].rubyText, "かんじ");
+    assert.equal(p.runs[0].wordUnderline, true);
+    assert.equal(p.runs[0].wordStrikethru, true);
+    assert.ok(p.runs[0].textFillGradient);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "かんじ"));
+    assert.ok(ops.some((o) => o.type === "createLinearGradient"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "."));
+    assert.ok(ops.some((o) => o.type === "stroke" && o.lineWidth === 2));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});

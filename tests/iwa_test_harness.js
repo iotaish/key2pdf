@@ -589,8 +589,10 @@ export function verifyPdfStructure(pdfBytes) {
 /**
  * 描画コマンド・フォントメトリクスを記録する SpyCanvas ファクトリ
  */
-export function createSpyCanvasClass() {
+export function createSpyCanvasClass(options = {}) {
   const ops = [];
+  const fixedCharW = Number(options?.fixedCharWidth);
+  const useFixedCharW = Number.isFinite(fixedCharW) && fixedCharW > 0;
   class SpyCanvas {
     constructor(width, height) {
       this.width = width;
@@ -605,6 +607,7 @@ export function createSpyCanvasClass() {
         lineCap: "butt",
         lineJoin: "miter",
         miterLimit: 10,
+        lineDashOffset: 0,
         shadowColor: "transparent",
         shadowBlur: 0,
         font: "16px sans-serif",
@@ -679,6 +682,9 @@ export function createSpyCanvasClass() {
         arc(x, y, r, s, e) {
           ops.push({ type: "arc", x, y, r, s, e });
         },
+        ellipse(x, y, rx, ry, rot, s, e) {
+          ops.push({ type: "ellipse", x, y, rx, ry, rot, s, e });
+        },
         clip() {
           ops.push({ type: "clip" });
         },
@@ -693,6 +699,7 @@ export function createSpyCanvasClass() {
             lineCap: ctx.lineCap,
             lineJoin: ctx.lineJoin,
             miterLimit: ctx.miterLimit,
+            lineDashOffset: ctx.lineDashOffset,
             shadowColor: ctx.shadowColor,
             shadowBlur: ctx.shadowBlur,
             globalAlpha: ctx.globalAlpha,
@@ -769,7 +776,9 @@ export function createSpyCanvasClass() {
           const fs = fsMatch ? Number(fsMatch[1]) : 16;
           const isTop = ctx.textBaseline === "top";
           return {
-            width: Array.from(String(text)).length * Math.max(8, fs * 0.5),
+            width: useFixedCharW
+              ? String(text).length * fixedCharW
+              : Array.from(String(text)).length * Math.max(8, fs * 0.5),
             fontBoundingBoxAscent: isTop ? 2 : fs * 0.85,
             fontBoundingBoxDescent: isTop ? fs : fs * 0.15,
           };

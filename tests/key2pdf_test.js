@@ -3,6 +3,7 @@ import {
   buildIwaBytes,
   buildKeyContainer,
   concatBytes,
+  createSpyCanvasClass as _createSpyCanvasClass,
   encodeVarint,
   loadRealIworkRuntime,
 } from "./iwa_test_harness.js";
@@ -79,190 +80,7 @@ async function makeValidPngBytes() {
   return out;
 }
 
-function createSpyCanvasClass() {
-  const ops = [];
-  class SpyCanvas {
-    constructor(width, height) {
-      this.width = width;
-      this.height = height;
-    }
-
-    getContext() {
-      const ctx = {
-        fillStyle: "#000000",
-        strokeStyle: "#000000",
-        lineWidth: 1,
-        lineCap: "butt",
-        lineJoin: "miter",
-        miterLimit: 10,
-        shadowColor: "transparent",
-        shadowBlur: 0,
-        font: "16px sans-serif",
-        textAlign: "left",
-        textBaseline: "top",
-        globalAlpha: 1,
-        save() {},
-        restore() {},
-        scale(sx, sy) {
-          ops.push({ type: "scale", sx, sy });
-        },
-        translate(x, y) {
-          ops.push({ type: "translate", x, y });
-        },
-        rotate(rad) {
-          ops.push({ type: "rotate", rad });
-        },
-        setLineDash(dash) {
-          ops.push({ type: "setLineDash", dash: [...(dash || [])] });
-        },
-        beginPath() {},
-        closePath() {},
-        moveTo(x, y) {
-          ops.push({ type: "moveTo", x, y });
-        },
-        lineTo(x, y) {
-          ops.push({ type: "lineTo", x, y });
-        },
-        quadraticCurveTo(cpx, cpy, x, y) {
-          ops.push({ type: "quadraticCurveTo", cpx, cpy, x, y });
-        },
-        bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y) {
-          ops.push({ type: "bezierCurveTo", cp1x, cp1y, cp2x, cp2y, x, y });
-        },
-        createLinearGradient(x0, y0, x1, y1) {
-          const stops = [];
-          const grad = {
-            _type: "linear",
-            x0,
-            y0,
-            x1,
-            y1,
-            stops,
-            addColorStop(offset, color) {
-              stops.push({ offset, color });
-            },
-          };
-          ops.push({ type: "createLinearGradient", x0, y0, x1, y1 });
-          return grad;
-        },
-        createRadialGradient(x0, y0, r0, x1, y1, r1) {
-          const stops = [];
-          const grad = {
-            _type: "radial",
-            x0,
-            y0,
-            r0,
-            x1,
-            y1,
-            r1,
-            stops,
-            addColorStop(offset, color) {
-              stops.push({ offset, color });
-            },
-          };
-          ops.push({ type: "createRadialGradient", x0, y0, r0, x1, y1, r1 });
-          return grad;
-        },
-        rect(x, y, w, h) {
-          ops.push({ type: "rect", x, y, w, h });
-        },
-        arc(x, y, r, s, e) {
-          ops.push({ type: "arc", x, y, r, s, e });
-        },
-        clip() {
-          ops.push({ type: "clip" });
-        },
-        fill() {
-          ops.push({ type: "fill", fillStyle: ctx.fillStyle, globalAlpha: ctx.globalAlpha });
-        },
-        stroke() {
-          ops.push({
-            type: "stroke",
-            strokeStyle: ctx.strokeStyle,
-            lineWidth: ctx.lineWidth,
-            lineCap: ctx.lineCap,
-            lineJoin: ctx.lineJoin,
-            miterLimit: ctx.miterLimit,
-            shadowColor: ctx.shadowColor,
-            shadowBlur: ctx.shadowBlur,
-            globalAlpha: ctx.globalAlpha,
-          });
-        },
-        fillRect(x, y, w, h) {
-          ops.push({
-            type: "fillRect",
-            x,
-            y,
-            w,
-            h,
-            fillStyle: ctx.fillStyle,
-            globalAlpha: ctx.globalAlpha,
-          });
-        },
-        strokeRect(x, y, w, h) {
-          ops.push({
-            type: "strokeRect",
-            x,
-            y,
-            w,
-            h,
-            strokeStyle: ctx.strokeStyle,
-            lineWidth: ctx.lineWidth,
-            lineCap: ctx.lineCap,
-            lineJoin: ctx.lineJoin,
-            shadowColor: ctx.shadowColor,
-            shadowBlur: ctx.shadowBlur,
-            globalAlpha: ctx.globalAlpha,
-          });
-        },
-        drawImage(_img, x, y, w, h) {
-          ops.push({
-            type: "drawImage",
-            x,
-            y,
-            w,
-            h,
-            shadowColor: ctx.shadowColor,
-            shadowBlur: ctx.shadowBlur,
-            globalAlpha: ctx.globalAlpha,
-          });
-        },
-        fillText(text, x, y) {
-          ops.push({
-            type: "fillText",
-            text,
-            x,
-            y,
-            textBaseline: ctx.textBaseline,
-            fillStyle: ctx.fillStyle,
-            font: ctx.font,
-            shadowColor: ctx.shadowColor,
-            shadowBlur: ctx.shadowBlur,
-            globalAlpha: ctx.globalAlpha,
-          });
-        },
-        measureText(text) {
-          const fsMatch = String(ctx.font || "").match(/(\d+(?:\.\d+)?)px/);
-          const fs = fsMatch ? Number(fsMatch[1]) : 16;
-          // ブラウザ同様 textBaseline==="top" のときは fontBoundingBoxAscent が小さい値を返す挙動を再現
-          const isTop = ctx.textBaseline === "top";
-          return {
-            width: String(text).length * 10,
-            fontBoundingBoxAscent: isTop ? 2 : fs * 0.85,
-            fontBoundingBoxDescent: isTop ? fs : fs * 0.15,
-          };
-        },
-      };
-      return ctx;
-    }
-
-    convertToBlob() {
-      const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
-      return Promise.resolve(new Blob([fakeJpeg], { type: "image/jpeg" }));
-    }
-  }
-  return { SpyCanvas, ops };
-}
+const createSpyCanvasClass = () => _createSpyCanvasClass({ fixedCharWidth: 10 });
 
 Deno.test("RichKeynoteExtractor: GroupArchive・ConnectionLine・文字ラン・透過枠・スライド番号を抽出する", async () => {
   const originalParser = globalThis.ManabaExtIworkParser;
@@ -6081,5 +5899,266 @@ Deno.test("RichKeynoteExtractor: CharacterStyleの*Nullと親CellStyle罫線のT
     assert.deepEqual(Object.keys(tbl.cellStyles[0][0].borders), ["bottom"]);
   } finally {
     globalThis.ManabaExtIworkParser = originalParser;
+  }
+});
+
+Deno.test("CanvasRenderer: Wave2 表タイトル(tableName)・ImageFillティント・破線dashOffset・コンタクト/カーブ影・instantAlphaPathを描画する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const originalCreateImageBitmap = globalThis.createImageBitmap;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+  globalThis.createImageBitmap = () => Promise.resolve({ width: 100, height: 80, close() {} });
+
+  try {
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 1]);
+    const doc = {
+      scenes: [{
+        index: 0,
+        width: 1920,
+        height: 1080,
+        background: { fillColor: "#ffffff" },
+        items: [
+          {
+            id: "tblTitle",
+            kind: "table",
+            zIndex: 1,
+            x: 100,
+            y: 80,
+            width: 300,
+            height: 150,
+            tableName: "売上サマリ",
+            tableNameEnabled: true,
+            tableNameHeight: 30,
+            tableNameBorderEnabled: true,
+            tableNameShapeStyle: {
+              fillColor: "rgba(30, 64, 175, 1)",
+              strokeColor: "#1e3a8a",
+              strokeWidth: 2,
+            },
+            tableNameTextStyle: { color: "#ffffff", fontSize: 18, align: "center", bold: true },
+            rows: [["A", "B"], ["1", "2"]],
+            columnWidths: [150, 150],
+            rowHeights: [60, 60],
+            merges: [],
+          },
+          {
+            id: "shpWave2",
+            kind: "shape",
+            zIndex: 2,
+            x: 500,
+            y: 100,
+            width: 200,
+            height: 120,
+            pathInfo: {
+              elements: [
+                { type: 1, points: [{ x: 0, y: 0 }] },
+                { type: 2, points: [{ x: 200, y: 0 }] },
+                { type: 2, points: [{ x: 200, y: 120 }] },
+                { type: 2, points: [{ x: 0, y: 120 }] },
+                { type: 5, points: [] },
+              ],
+              naturalWidth: 200,
+              naturalHeight: 120,
+            },
+            shapeStyle: {
+              fillColor: "#e2e8f0",
+              fillImage: {
+                bytes: pngBytes,
+                mimeType: "image/png",
+                technique: 3,
+                tint: "rgba(255, 0, 0, 0.3)",
+              },
+              strokeColor: "#0f172a",
+              strokeWidth: 3,
+              dashPattern: [12, 6],
+              dashOffset: 4.5,
+              shadow: {
+                type: "contact",
+                color: "rgba(0, 0, 0, 0.4)",
+                radius: 8,
+                contactHeight: 0.5,
+                contactOffset: 10,
+              },
+            },
+          },
+          {
+            id: "imgAlpha",
+            kind: "image",
+            zIndex: 3,
+            x: 800,
+            y: 100,
+            width: 160,
+            height: 100,
+            bytes: pngBytes,
+            mimeType: "image/png",
+            mediaStyle: {
+              shadow: {
+                type: "curved",
+                color: "rgba(15, 23, 42, 0.45)",
+                radius: 6,
+                curve: 0.5,
+                offset: 8,
+              },
+            },
+            instantAlphaPath: {
+              elements: [
+                { type: 1, points: [{ x: 20, y: 10 }] },
+                { type: 2, points: [{ x: 140, y: 10 }] },
+                { type: 2, points: [{ x: 140, y: 90 }] },
+                { type: 2, points: [{ x: 20, y: 90 }] },
+                { type: 5, points: [] },
+              ],
+              naturalWidth: 160,
+              naturalHeight: 100,
+            },
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc, { maxRenderWidth: 1920 });
+    assert.equal(res.ok, true);
+    // Table title banner + PDF text layer
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 100 && o.y === 80 && o.w === 300 && o.h === 30 &&
+        o.fillStyle === "rgba(30, 64, 175, 1)"
+      ),
+    );
+    assert.ok(
+      ops.some((o) =>
+        o.type === "strokeRect" && o.x === 100 && o.y === 80 && o.w === 300 && o.h === 30
+      ),
+    );
+    const titleFillText = ops.find((o) => o.type === "fillText" && o.text === "売上サマリ");
+    assert.ok(titleFillText);
+    assert.equal(titleFillText.fillStyle, "#ffffff");
+    // Contact shadow ellipse + Curved shadow quad
+    const ellOp = ops.find((o) => o.type === "ellipse");
+    assert.ok(ellOp);
+    assert.equal(ellOp.x, 600);
+    assert.equal(ellOp.y, 230); // 100 + 120 + 10
+    assert.ok(ops.some((o) => o.type === "quadraticCurveTo"));
+    // ImageFill tint overlay
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 500 && o.y === 100 &&
+        o.fillStyle === "rgba(255, 0, 0, 0.3)"
+      ),
+    );
+    // Stroke dashOffset applied during stroke
+    const dashStroke = ops.find((o) => o.type === "stroke" && o.lineDashOffset === 4.5);
+    assert.ok(dashStroke);
+    // instantAlphaPath clip path on image
+    assert.ok(ops.some((o) => o.type === "moveTo" && o.x === 820 && o.y === 110));
+    assert.ok(ops.some((o) => o.type === "clip"));
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+    globalThis.createImageBitmap = originalCreateImageBitmap;
+  }
+});
+
+Deno.test("CanvasRenderer: Wave2 テキストグラデーション・単語装飾・段落罫線・右/小数点タブ+リーダ・リスト幾何・ルビを描画する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        index: 0,
+        width: 1200,
+        height: 800,
+        background: { fillColor: "#ffffff" },
+        items: [
+          {
+            id: "txtWave2",
+            kind: "text",
+            zIndex: 1,
+            x: 80,
+            y: 60,
+            width: 600,
+            height: 400,
+            geomWidth: 600,
+            geomHeight: 400,
+            hasExplicitBox: true,
+            padding: { top: 10, right: 10, bottom: 10, left: 10 },
+            paragraphs: [
+              {
+                align: "left",
+                lineHeight: 1.2,
+                fontSize: 20,
+                listMarker: "• ",
+                listMarkerGeometry: { scale: 0.75, baselineOffset: 4, scaleWithText: true },
+                listMarkerShadow: { color: "rgba(0, 0, 0, 0.5)", angle: 315, offset: 2, radius: 3 },
+                paraBorders: 4,
+                paraBorderStroke: { color: "#dc2626", width: 2 },
+                ruleOffset: { x: 6, y: 2 },
+                tabs: [
+                  { pos: 260, alignment: 2, leader: "." },
+                  { pos: 420, alignment: 3, leader: "" },
+                ],
+                decimalTab: ".",
+                runs: [
+                  {
+                    text: "A B",
+                    fontSize: 20,
+                    color: "#111827",
+                    textFillGradient: {
+                      type: "linear",
+                      angle: 0,
+                      stops: [
+                        { color: "rgba(255, 0, 0, 1)", fraction: 0 },
+                        { color: "rgba(0, 0, 255, 1)", fraction: 1 },
+                      ],
+                    },
+                    underline: true,
+                    wordUnderline: true,
+                    strikethru: true,
+                    wordStrikethru: true,
+                    rubyText: "エービー",
+                  },
+                  { text: "\tRIGHT\t12.34", fontSize: 20, color: "#111827" },
+                ],
+              },
+            ],
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc, { maxRenderWidth: 1200 });
+    assert.equal(res.ok, true);
+    // Gradient text fill
+    assert.ok(ops.some((o) => o.type === "createLinearGradient"));
+    assert.ok(
+      ops.some((o) => o.type === "fillText" && o.text === "A B" && o.fillStyle?._type === "linear"),
+    );
+    // Ruby text centered above "A B"
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "エービー"));
+    // List marker scaled (20 * 0.75 = 15px) and shadowed
+    const bulletOp = ops.find((o) => o.type === "fillText" && o.text === "• ");
+    assert.ok(bulletOp);
+    assert.ok(bulletOp.font.includes("15px"));
+    assert.equal(bulletOp.shadowColor, "rgba(0, 0, 0, 0.5)");
+    // Right & decimal tab positioning + "." leader glyphs
+    const rightOp = ops.find((o) => o.type === "fillText" && o.text.includes("RIGHT"));
+    assert.ok(rightOp);
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "."));
+    const numOp = ops.find((o) => o.type === "fillText" && o.text.includes("12.34"));
+    assert.ok(numOp);
+    // "12" width = 20px, decimal tab at 420 -> contentLeft(90) + 420 - 20 = 490
+    assert.equal(Math.round(numOp.x), 490);
+    // Word underline / strikethru split into 2 word segments ("A" width 10, space 10 skipped, "B" width 10)
+    const decoStrokes = ops.filter((o) =>
+      o.type === "stroke" && o.lineWidth > 0 && o.strokeStyle === "#111827"
+    );
+    assert.equal(decoStrokes.length, 4); // 2 word segments x (underline + strikethru)
+    // Paragraph border (mode 4 -> top, bottom, left, right)
+    assert.ok(
+      ops.some((o) => o.type === "stroke" && o.strokeStyle === "#dc2626" && o.lineWidth === 2),
+    );
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
   }
 });

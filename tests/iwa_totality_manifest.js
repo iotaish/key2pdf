@@ -31,6 +31,7 @@ export const SUPPORTED_ARCHIVE_TYPES = new Set([
   2032, // TSWP.HyperlinkFieldArchive
   2033, // TSWP.FilenameSmartFieldArchive
   2034, // TSWP.DateTimeSmartFieldArchive
+  2042, // TSWP.RubyFieldArchive
   2043, // TSWP.NumberAttachmentArchive
   3004, // TSD.ShapeArchive
   3005, // TSD.ImageArchive
@@ -65,6 +66,8 @@ export const SUPPORTED_ARCHIVE_TYPES = new Set([
   6144, // TST.MergeRegionMapArchive
   6201, // TST.TableDataList (alt ID)
   6218, // TST.RichTextPayloadArchive
+  6305, // TST.StrokeSidecarArchive
+  6306, // TST.StrokeLayerArchive
 ]);
 
 /**
@@ -200,7 +203,6 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   2039, // TSWP.UnsupportedHyperlinkFieldArchive
   2040, // TSWP.BibliographySmartFieldArchive
   2041, // TSWP.TOCSmartFieldArchive
-  2042, // TSWP.RubyFieldArchive
   2050, // TSWP.TextStylePresetArchive
   2051, // TSWP.TOCSettingsArchive
   2052, // TSWP.TOCEntryInstanceArchive
@@ -267,8 +269,6 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
   6298, // TST.VariableNodeArchive
   6299, // TST.InNodeArchive
   6302, // TST.DefaultCellStylesContainerArchive
-  6305, // TST.StrokeSidecarArchive
-  6306, // TST.StrokeLayerArchive
   6316, // TST.SummaryModelArchive
   6317, // TST.SummaryCellVendorArchive
   6318, // TST.CategoryOrderArchive
