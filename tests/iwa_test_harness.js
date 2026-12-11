@@ -678,19 +678,40 @@ export function createSpyCanvasClass() {
           ops.push({ type: "clip" });
         },
         fill() {
-          ops.push({ type: "fill", fillStyle: ctx.fillStyle });
+          ops.push({ type: "fill", fillStyle: ctx.fillStyle, globalAlpha: ctx.globalAlpha });
         },
         stroke() {
-          ops.push({ type: "stroke", strokeStyle: ctx.strokeStyle, lineWidth: ctx.lineWidth });
+          ops.push({
+            type: "stroke",
+            strokeStyle: ctx.strokeStyle,
+            lineWidth: ctx.lineWidth,
+            globalAlpha: ctx.globalAlpha,
+          });
         },
         fillRect(x, y, w, h) {
-          ops.push({ type: "fillRect", x, y, w, h, fillStyle: ctx.fillStyle });
+          ops.push({
+            type: "fillRect",
+            x,
+            y,
+            w,
+            h,
+            fillStyle: ctx.fillStyle,
+            globalAlpha: ctx.globalAlpha,
+          });
         },
         strokeRect(x, y, w, h) {
-          ops.push({ type: "strokeRect", x, y, w, h, strokeStyle: ctx.strokeStyle });
+          ops.push({
+            type: "strokeRect",
+            x,
+            y,
+            w,
+            h,
+            strokeStyle: ctx.strokeStyle,
+            globalAlpha: ctx.globalAlpha,
+          });
         },
         drawImage(_img, x, y, w, h) {
-          ops.push({ type: "drawImage", x, y, w, h });
+          ops.push({ type: "drawImage", x, y, w, h, globalAlpha: ctx.globalAlpha });
         },
         fillText(text, x, y) {
           ops.push({
@@ -703,6 +724,7 @@ export function createSpyCanvasClass() {
             font: ctx.font,
             shadowColor: ctx.shadowColor,
             shadowBlur: ctx.shadowBlur,
+            globalAlpha: ctx.globalAlpha,
           });
         },
         strokeText(text, x, y) {
@@ -715,6 +737,7 @@ export function createSpyCanvasClass() {
             strokeStyle: ctx.strokeStyle,
             lineWidth: ctx.lineWidth,
             font: ctx.font,
+            globalAlpha: ctx.globalAlpha,
           });
         },
         measureText(text) {
