@@ -1786,6 +1786,67 @@ Deno.test("CanvasRenderer: geomWidth===0 は自動折り返しせず、UDEVGothi
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("CanvasRenderer: lineSpacing倍率<0.5とspaceBefore併用時にmaxFs*0.5下限クランプで末尾行が溢れない", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const paragraphs = Array.from({ length: 18 }, (_, i) => ({
+      align: "left",
+      lineSpacing: { mode: 0, amount: 0.2 },
+      spaceBefore: 37,
+      fontSize: 36,
+      runs: [{
+        text: `Synthetic line ${String(i + 1).padStart(2, "0")}`,
+        fontSize: 36,
+        fontName: "Menlo",
+        color: "rgba(0,0,0,1)",
+      }],
+    }));
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        background: "rgba(255,255,255,1)",
+        items: [{
+          id: "tight-log-box",
+          kind: "text",
+          zIndex: 0,
+          x: 100,
+          y: 100,
+          resolvedX: 100,
+          resolvedY: 100,
+          width: 900,
+          height: 845,
+          geomWidth: 900,
+          geomHeight: 845,
+          hasExplicitBox: true,
+          align: "left",
+          verticalAlign: "top",
+          padding: { top: 4, right: 4, bottom: 4, left: 4 },
+          paragraphs,
+        }],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+    const lineOps = ops.filter((o) =>
+      o.type === "fillText" && o.text.startsWith("Synthetic line ")
+    );
+    assert.equal(lineOps.length, 18);
+    const step = lineOps[1].y - lineOps[0].y;
+    assert.ok(step > 40 && step < 50, `expected step ~45.6px without 0.5*maxFs clamp, got ${step}`);
+    assert.ok(
+      lineOps[17].y < 100 + 845,
+      `expected final line baseline (${lineOps[17].y}) inside box bottom (945)`,
+    );
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
 Deno.test("RichKeynoteExtractor & CanvasRenderer: 末尾改行の空段落を残し、中央揃えの自動高さボックスを半行ずらさない", async () => {
   const originalParser = globalThis.ManabaExtIworkParser;
   const originalOffscreen = globalThis.OffscreenCanvas;
