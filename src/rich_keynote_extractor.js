@@ -58,10 +58,12 @@
 
   function buildMediaStyle(shapeStyle) {
     const hasMediaDecoration = shapeStyle.strokeWidth > 0 ||
+      Boolean(shapeStyle.frame?.frameName) ||
+      Boolean(shapeStyle.patternedStroke?.patternName) ||
       Boolean(shapeStyle.shadow) ||
       Boolean(shapeStyle.reflection);
     if (!hasMediaDecoration) return null;
-    return {
+    const out = {
       strokeColor: shapeStyle.strokeColor || null,
       strokeWidth: shapeStyle.strokeWidth || 0,
       strokeCap: shapeStyle.strokeCap || null,
@@ -72,6 +74,9 @@
       shadow: shapeStyle.shadow || null,
       reflection: shapeStyle.reflection || null,
     };
+    if (shapeStyle.frame?.frameName) out.frame = shapeStyle.frame;
+    if (shapeStyle.patternedStroke?.patternName) out.patternedStroke = shapeStyle.patternedStroke;
+    return out;
   }
 
   class RichKeynoteExtractor {
@@ -514,6 +519,8 @@
             Boolean(shapeStyle.fillGradient) ||
             Boolean(shapeStyle.fillImage?.bytes) ||
             Boolean(shapeStyle.shadow) ||
+            Boolean(shapeStyle.frame?.frameName) ||
+            Boolean(shapeStyle.patternedStroke?.patternName) ||
             shapeStyle.strokeWidth > 0 ||
             Boolean(shapeStyle.headLineEnd) ||
             Boolean(shapeStyle.tailLineEnd);

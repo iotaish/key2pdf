@@ -793,3 +793,163 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: smartStroke の追加ブラシ
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("RichKeynoteExtractor & CanvasRenderer: TSD.StrokePatternArchive.count / frame / patternedStroke を抽出・描画する", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: {
+          size: { width: 1280, height: 720 },
+          slideTree: { slides: [{ identifier: "n1" }] },
+        },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{
+        info: { type: 5 },
+        data: {
+          drawablesZOrder: [{ identifier: "shpCount" }, { identifier: "shpFrame" }, {
+            identifier: "shpPattern",
+          }],
+        },
+      }],
+    }],
+    ["shpCount", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 40, y: 40 }, size: { width: 120, height: 60 } },
+            },
+            style: { identifier: "stCount" },
+          },
+        },
+      }],
+    }],
+    ["shpFrame", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 200, y: 40 }, size: { width: 160, height: 100 } },
+            },
+            style: { identifier: "stFrame" },
+          },
+        },
+      }],
+    }],
+    ["shpPattern", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: {
+              geometry: { position: { x: 400, y: 40 }, size: { width: 160, height: 100 } },
+            },
+            style: { identifier: "stPattern" },
+          },
+        },
+      }],
+    }],
+    ["stCount", {
+      messages: [{
+        info: { type: 3015 },
+        data: {
+          shapeProperties: {
+            stroke: {
+              color: { r: 0, g: 0, b: 0, a: 1 },
+              width: 3,
+              // count: 2 のため末尾 99 は無視され [6, 3] のみが抽出される
+              pattern: { type: 0, count: 2, pattern: [6, 3, 99, 0, 0, 0] },
+            },
+          },
+        },
+      }],
+    }],
+    ["stFrame", {
+      messages: [{
+        info: { type: 3016 },
+        data: {
+          mediaProperties: {
+            stroke: {
+              color: { r: 0.2, g: 0.2, b: 0.2, a: 1 },
+              width: 4,
+              frame: { frameName: "Headlines", assetScale: 0.8 },
+            },
+          },
+        },
+      }],
+    }],
+    ["stPattern", {
+      messages: [{
+        info: { type: 3015 },
+        data: {
+          shapeProperties: {
+            stroke: {
+              color: { r: 0.1, g: 0.4, b: 0.8, a: 1 },
+              width: 3,
+              patternedStroke: { patternName: "DashDot" },
+            },
+          },
+        },
+      }],
+    }],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => undefined,
+          readZipBytes: () => Promise.resolve(new Uint8Array()),
+          detectMime: () => "image/png",
+          parseChart: () => undefined,
+          parseTableRows: () => [],
+        },
+      });
+    },
+  };
+
+  try {
+    const doc = await globalThis.Key2Pdf.RichKeynoteExtractor.extractDocument(
+      new Uint8Array([1, 2, 3]),
+    );
+    const items = doc.scenes[0].items;
+    const cItem = items.find((i) => i.id === "shpCount");
+    const fItem = items.find((i) => i.id === "shpFrame");
+    const pItem = items.find((i) => i.id === "shpPattern");
+
+    assert.deepEqual(cItem.shapeStyle.dashPattern, [6, 3]);
+    assert.equal(fItem.shapeStyle.frame.frameName, "Headlines");
+    assert.ok(Math.abs(fItem.shapeStyle.frame.assetScale - 0.8) < 1e-6);
+    assert.deepEqual(pItem.shapeStyle.patternedStroke, { patternName: "DashDot" });
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    // count:2 由来の [6, 3] 破線
+    assert.ok(ops.some((o) => o.type === "setLineDash" && o.dash[0] === 6 && o.dash[1] === 3));
+    // Headlines フレームの二重枠 (strokeRect x2)
+    const strokeRects = ops.filter((o) => o.type === "strokeRect");
+    assert.equal(strokeRects.length, 2);
+    // patternedStroke ("DashDot") 由来の 4 要素破線
+    assert.ok(ops.some((o) => o.type === "setLineDash" && o.dash.length === 4));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});

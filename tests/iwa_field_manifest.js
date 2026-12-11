@@ -708,13 +708,23 @@ export const FIELD_COVERAGE_MANIFEST = {
     ],
   },
   "TSD.StrokeArchive": {
-    supported: ["color", "width", "cap", "join", "miterLimit", "pattern", "smartStroke"],
-    deferred: ["frame", "patternedStroke"],
+    supported: [
+      "color",
+      "width",
+      "cap",
+      "join",
+      "miterLimit",
+      "pattern",
+      "smartStroke",
+      "frame",
+      "patternedStroke",
+    ],
+    deferred: [],
     ignored: [],
   },
   "TSD.StrokePatternArchive": {
-    supported: ["type", "phase", "pattern"],
-    deferred: ["count"],
+    supported: ["type", "phase", "count", "pattern"],
+    deferred: [],
     ignored: [],
   },
   "TSD.SmartStrokeArchive": {
