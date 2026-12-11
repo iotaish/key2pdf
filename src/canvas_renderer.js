@@ -2110,8 +2110,8 @@
           }
         } else {
           // tracking / タブ / palt があるランは文字単位で配置する
-          // palt 文字は直前の文字と同じ fillText に含めて自然位置に描き、
-          // その後のアドバンスだけ半分に詰める (em の空き半分と重なるだけで実インクは重ならない)
+          // palt の開き括弧は詰めた半幅分だけ左にずらして単独描画し、閉じ括弧・句読点は
+          // penX にそのまま描く (いずれもアドバンスは半分に詰める)
           const strokeRun = run.textStroke?.color && run.textStroke?.width > 0 &&
             typeof ctx.strokeText === "function";
           if (strokeRun) {
@@ -2126,16 +2126,35 @@
             ctx.fillText(segText, penX, runBaselineY);
             if (strokeRun) ctx.strokeText(segText, penX, runBaselineY);
           };
+          // segStart..to を penX に描画し、その分だけ penX を進める
+          const flushSeg = (to) => {
+            drawSeg(segStart, to);
+            for (let k = segStart; k < to; k++) penX += charEntries[k].width;
+            segStart = to;
+          };
           for (let i = 0; i < charEntries.length; i++) {
             const ch = charEntries[i].ch;
             if (ch === "\t") {
               // タブ自体は描画せず、次のタブストップまでのアドバンスだけ進める
-              drawSeg(segStart, i);
-              for (let k = segStart; k < i; k++) penX += charEntries[k].width;
+              flushSeg(i);
               penX += charEntries[i].width;
               segStart = i + 1;
               continue;
             }
+            if (PALT_OPEN_CHARS.includes(ch)) {
+              // 開き括弧は em の右半分 [0.5em..1em] に実インクがあるため、直前のセグメントを
+              // 先に描画して penX を進めてから、詰めた半幅分だけ左にずらして単独で描く。
+              // こうすると実インクは penX ちょうどから始まり、後続文字と重ならない
+              flushSeg(i);
+              const trimmedLeft = charEntries[i].width;
+              ctx.fillText(ch, penX - trimmedLeft, runBaselineY);
+              if (strokeRun) ctx.strokeText(ch, penX - trimmedLeft, runBaselineY);
+              penX += trimmedLeft;
+              segStart = i + 1;
+              continue;
+            }
+            // 閉じ括弧・句読点は em の左半分 [0..0.5em] に実インクがあるため penX にそのまま描き、
+            // アドバンスだけ半幅に詰める
             const mustBreak = tracking !== 0 || isPaltChar(ch);
             if (mustBreak || i === charEntries.length - 1) {
               drawSeg(segStart, i + 1);
