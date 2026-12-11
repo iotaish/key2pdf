@@ -44,6 +44,18 @@
     }
   }
 
+  function extractDrawableHyperlink(data) {
+    let cur = data;
+    for (let depth = 0; depth < 6 && cur && typeof cur === "object"; depth++) {
+      if (typeof cur.hyperlinkUrl === "string") {
+        const trimmed = cur.hyperlinkUrl.trim();
+        if (trimmed) return trimmed;
+      }
+      cur = cur.super;
+    }
+    return null;
+  }
+
   function buildMediaStyle(shapeStyle) {
     const hasMediaDecoration = shapeStyle.strokeWidth > 0 ||
       Boolean(shapeStyle.shadow) ||
@@ -202,6 +214,8 @@
           const natH = Number(natSize?.height || 0);
 
           const isTextBox = Boolean(data.isTextBox) || type === 7 || type === 12;
+          const hyperlinkUrl = extractDrawableHyperlink(data) || parentTransform?.hyperlinkUrl ||
+            null;
           const shapeStyle = resolveShapeStyle(un, getObjectStyleId(objEntry, data));
           applyDirectLineEndOverrides(shapeStyle, data);
           if (Number.isFinite(data?.strokePatternOffsetDistance)) {
@@ -250,6 +264,20 @@
 
           // 3008: TSD.GroupArchive (グループを再帰展開し不透明度・座標・回転角を伝播)
           if (type === 3008) {
+            const hasGroupLinkBox = Boolean(hyperlinkUrl) && geomW > 1e-4 && geomH > 1e-4;
+            if (hasGroupLinkBox) {
+              items.push({
+                id: `link-${drawableId}`,
+                kind: "link",
+                zIndex: zState.value++,
+                x: pos.x,
+                y: pos.y,
+                width: resolvedW,
+                height: resolvedH,
+                angle: pos.angleDeg,
+                hyperlinkUrl,
+              });
+            }
             const nextTransform = {
               offsetX: pos.x,
               offsetY: pos.y,
@@ -257,6 +285,7 @@
               height: geomH,
               angleDeg: pos.angleDeg,
               opacity: inheritedOpacity * ownOpacity,
+              hyperlinkUrl: hasGroupLinkBox ? null : hyperlinkUrl,
             };
             for (const childRef of data.children || []) {
               await walkDrawable(refId(childRef), nextTransform);
@@ -360,6 +389,7 @@
               thumbnailMimeType,
               fallbackBytes: thumbnailBytes,
               fallbackMimeType: thumbnailMimeType,
+              hyperlinkUrl,
             });
             return;
           }
@@ -391,6 +421,7 @@
                 angle: pos.angleDeg,
                 inheritedOpacity,
                 chart: { ...baseChart, ...chartExtra },
+                hyperlinkUrl,
               });
             }
             return;
@@ -409,6 +440,7 @@
               zState.value,
             );
             if (tableItem) {
+              if (hyperlinkUrl) tableItem.hyperlinkUrl = hyperlinkUrl;
               zState.value++;
               items.push(tableItem);
             }
@@ -433,6 +465,7 @@
                 pathInfo,
                 shapeStyle,
                 inheritedOpacity,
+                hyperlinkUrl,
               });
             }
             return;
@@ -490,7 +523,8 @@
             (geomW <= 1e-4 || geomH <= 1e-4) &&
             !hasExplicitZeroLine;
 
-          if (hasVisibleShape && !isAutoSizedShapeText) {
+          const emittedShape = hasVisibleShape && !isAutoSizedShapeText;
+          if (emittedShape) {
             items.push({
               id: drawableId,
               kind: "shape",
@@ -504,6 +538,7 @@
               pathInfo,
               isLine: hasExplicitZeroLine,
               inheritedOpacity,
+              hyperlinkUrl,
             });
           }
 
@@ -539,7 +574,20 @@
               boxShapeStyle: isAutoSizedShapeText && hasVisibleShape ? shapeStyle : null,
               shapeFillColor: shapeStyle.fillColor || null,
               shapeFillGradient: shapeStyle.fillGradient || null,
+              hyperlinkUrl: emittedShape ? null : hyperlinkUrl,
               ...richTextFields,
+            });
+          } else if (!emittedShape && hyperlinkUrl && resolvedW > 0 && resolvedH > 0) {
+            items.push({
+              id: `link-${drawableId}`,
+              kind: "link",
+              zIndex: zState.value++,
+              x: resolvedX,
+              y: resolvedY,
+              width: resolvedW,
+              height: resolvedH,
+              angle: pos.angleDeg,
+              hyperlinkUrl,
             });
           }
         };
