@@ -434,12 +434,22 @@
    */
   function parseLineEnd(endObj) {
     if (!endObj || endObj.identifier === "none") return null;
-    const elements = endObj.path?.elements || [];
-    if (elements.length === 0 && !endObj.identifier) return null;
+    const rawElements = endObj.path?.elements || [];
+    if (rawElements.length === 0 && !endObj.identifier) return null;
+    const elements = rawElements.map((el) => ({
+      type: Number(el.type),
+      points: (el.points || []).map((pt) => ({ x: Number(pt.x || 0), y: Number(pt.y || 0) })),
+    }));
+    const endPoint = endObj.endPoint &&
+        Number.isFinite(Number(endObj.endPoint.x)) &&
+        Number.isFinite(Number(endObj.endPoint.y))
+      ? { x: Number(endObj.endPoint.x), y: Number(endObj.endPoint.y) }
+      : null;
     return {
       identifier: endObj.identifier || "arrow",
       isFilled: endObj.isFilled !== false,
-      endPoint: endObj.endPoint || null,
+      lineJoin: Number.isFinite(Number(endObj.lineJoin)) ? Number(endObj.lineJoin) : 0,
+      endPoint,
       elements,
     };
   }
