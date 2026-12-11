@@ -289,9 +289,36 @@
   }
 
   /**
+   * parseStrokeArchive() の結果をコンパクトな描画用ストロークオブジェクトへ正規化する
+   * (既存スナップショット互換のため付加属性は有効時のみ付与する)
+   * @param {object | null | undefined} parsed
+   * @param {string} [fallbackColor]
+   * @param {number} [fallbackWidth]
+   * @returns {object | null | undefined}
+   */
+  function buildCompactStrokeStyle(parsed, fallbackColor = "#000000", fallbackWidth = undefined) {
+    if (!parsed || typeof parsed !== "object") return undefined;
+    const out = {
+      color: parsed.color || fallbackColor,
+      width: Number.isFinite(parsed.width) ? parsed.width : fallbackWidth,
+      dashPattern: parsed.dashPattern ?? null,
+    };
+    if (Number.isFinite(parsed.dashOffset) && parsed.dashOffset !== 0) {
+      out.dashOffset = parsed.dashOffset;
+    }
+    if (parsed.cap) out.strokeCap = parsed.cap;
+    if (parsed.join) out.strokeJoin = parsed.join;
+    if (Number.isFinite(parsed.miterLimit) && parsed.miterLimit > 0) {
+      out.miterLimit = parsed.miterLimit;
+    }
+    if (parsed.smartStroke?.strokeName) out.smartStroke = parsed.smartStroke;
+    return out;
+  }
+
+  /**
    * TSD.StrokeArchive をセル罫線用に正規化する (undefined=未設定, null=TSDEmptyPattern/width<=0 明示クリア)
    * @param {object | null | undefined} stroke
-   * @returns {{ color: string, width: number, dashPattern: number[] | null } | null | undefined}
+   * @returns {object | null | undefined}
    */
   function parseCellStroke(stroke) {
     if (!stroke || typeof stroke !== "object") return undefined;
@@ -299,11 +326,7 @@
     if (parsed === null) return null;
     const width = Number(stroke.width || 0);
     if (!(width > 0)) return null;
-    return {
-      color: parsed?.color || "#000000",
-      width,
-      dashPattern: parsed?.dashPattern ?? null,
-    };
+    return buildCompactStrokeStyle({ ...parsed, width }, "#000000", width);
   }
 
   /**
@@ -706,11 +729,7 @@
           if (parsedStroke === null) {
             next.paraBorderStroke = null;
           } else if (parsedStroke) {
-            next.paraBorderStroke = {
-              color: parsedStroke.color || "#000000",
-              width: Number.isFinite(parsedStroke.width) ? parsedStroke.width : undefined,
-              dashPattern: parsedStroke.dashPattern ?? null,
-            };
+            next.paraBorderStroke = buildCompactStrokeStyle(parsedStroke, "#000000", undefined);
           }
         }
         applyNullableProp(next, "ruleOffset", pp.ruleOffsetNull, pp.ruleOffset, parsePoint);
@@ -967,6 +986,7 @@
     parseLineEnd,
     normalizeColumnsArchive,
     parseStrokeArchive,
+    buildCompactStrokeStyle,
     parseCellStroke,
     resolveShapeStyle,
     resolveColumnStyle,

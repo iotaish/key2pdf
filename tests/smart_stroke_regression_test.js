@@ -296,3 +296,129 @@ Deno.test("CanvasRenderer: isLine の strokeCap / miterLimit および open 矢�
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("CanvasRenderer: 反射パス・グラフ枠/凡例枠・表罫線・段落枠線が統一ストローク経路を通る", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const res = await CanvasRenderer.renderDocumentToPdf({
+      scenes: [{
+        width: 1280,
+        height: 720,
+        items: [
+          {
+            id: "reflected-dashed",
+            kind: "shape",
+            zIndex: 0,
+            x: 40,
+            y: 40,
+            width: 120,
+            height: 60,
+            shapeStyle: {
+              fillColor: null,
+              strokeColor: "rgba(0, 0, 0, 1)",
+              strokeWidth: 3,
+              dashPattern: [7, 3],
+              dashOffset: 2,
+              reflection: { opacity: 0.5 },
+            },
+          },
+          {
+            id: "chart-legend-dashed",
+            kind: "chart",
+            zIndex: 1,
+            x: 200,
+            y: 40,
+            width: 300,
+            height: 180,
+            chart: {
+              type: "bar",
+              categories: ["A"],
+              series: [{ name: "S1", values: [10] }],
+              showLegend: true,
+              borderStroke: {
+                color: "rgba(10, 20, 30, 1)",
+                width: 2,
+                dashPattern: [5, 2],
+                dashOffset: 1,
+              },
+              legendStroke: {
+                color: "rgba(20, 40, 60, 1)",
+                width: 2,
+                dashPattern: [4, 2],
+              },
+            },
+          },
+          {
+            id: "table-chalk-border",
+            kind: "table",
+            zIndex: 2,
+            x: 40,
+            y: 260,
+            width: 200,
+            height: 60,
+            rows: [[{
+              text: "C1",
+              borders: {
+                top: {
+                  color: "rgba(237, 34, 13, 1)",
+                  width: 4,
+                  smartStroke: { strokeName: "Chalk2", randomSeed: 3 },
+                },
+              },
+            }]],
+          },
+          {
+            id: "para-chalk-border",
+            kind: "text",
+            zIndex: 3,
+            x: 300,
+            y: 260,
+            width: 240,
+            height: 80,
+            geomWidth: 240,
+            geomHeight: 80,
+            hasExplicitBox: true,
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.2,
+              fontSize: 20,
+              paraBorders: 2,
+              paraBorderStroke: {
+                color: "rgba(37, 99, 235, 1)",
+                width: 3,
+                smartStroke: { strokeName: "Chalk2", randomSeed: 9 },
+              },
+              runs: [{ text: "hello", fontSize: 20, color: "#000000" }],
+            }],
+          },
+        ],
+      }],
+    });
+    assert.equal(res.ok, true);
+
+    // 反射3スライスにも dash [7,3] が適用される (本体1 + 反射3 = 計4回)
+    const reflDashes = ops.filter((o) =>
+      o.type === "setLineDash" && o.dash[0] === 7 && o.dash[1] === 3
+    );
+    assert.equal(reflDashes.length, 4);
+
+    // グラフの borderStroke [5,2] と legendStroke [4,2] の両方に破線が適用される
+    assert.ok(ops.some((o) => o.type === "setLineDash" && o.dash[0] === 5 && o.dash[1] === 2));
+    assert.ok(ops.some((o) => o.type === "setLineDash" && o.dash[0] === 4 && o.dash[1] === 2));
+
+    // 表セル罫線(赤 Chalk2) と 段落枠線(青 Chalk2) の両方でブラシ多層ストロークが描画される
+    const redChalkStrokes = ops.filter((o) =>
+      o.type === "stroke" && o.strokeStyle === "rgba(237, 34, 13, 1)"
+    );
+    const blueChalkStrokes = ops.filter((o) =>
+      o.type === "stroke" && o.strokeStyle === "rgba(37, 99, 235, 1)"
+    );
+    assert.ok(redChalkStrokes.length >= 4);
+    assert.ok(blueChalkStrokes.length >= 4);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});

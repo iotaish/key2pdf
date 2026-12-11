@@ -3,7 +3,7 @@
 (() => {
   const root = globalThis.Key2Pdf ?? (globalThis.Key2Pdf = {});
   const renderer = root._renderer ?? (root._renderer = {});
-  const { withBoxFrame, buildCanvasFillStyle } = renderer.box;
+  const { withBoxFrame, buildCanvasFillStyle, strokeCurrentPath } = renderer.box;
   const {
     wrapStyledParagraph,
     resolveLineSpacingMetrics,
@@ -191,19 +191,17 @@
               for (const [side, x1, y1, x2, y2] of edges) {
                 const b = cellBorders[side];
                 if (!b || !(Number(b.width) > 0)) continue;
-                ctx.strokeStyle = b.color || "#334155";
-                ctx.lineWidth = Number(b.width);
-                if (Array.isArray(b.dashPattern) && b.dashPattern.length > 0) {
-                  ctx.setLineDash(b.dashPattern.map(Number));
-                } else {
-                  ctx.setLineDash([]);
-                }
                 ctx.beginPath();
                 ctx.moveTo(x1, y1);
                 ctx.lineTo(x2, y2);
-                ctx.stroke();
+                strokeCurrentPath(
+                  ctx,
+                  b,
+                  () => [[{ x: x1, y: y1 }, { x: x2, y: y2 }]],
+                  Number(b.width),
+                  b.color || "#334155",
+                );
               }
-              ctx.setLineDash([]);
             } else {
               ctx.strokeStyle = customSt?.borderColor || table.borderColor || "#334155";
               ctx.lineWidth = 1.5;

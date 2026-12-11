@@ -155,6 +155,30 @@
   }
 
   /**
+   * 異なる命名系（shapeStyle と border/cell/paraBorder ストローク）を共通表現へ正規化する
+   * @param {object | null | undefined} style
+   * @param {number} [overrideWidth]
+   * @param {string} [overrideColor]
+   * @returns {object}
+   */
+  function normalizeStrokeStyle(style, overrideWidth, overrideColor) {
+    const s = style || {};
+    const strokeWidth = overrideWidth !== undefined
+      ? Number(overrideWidth)
+      : Number(s.strokeWidth ?? s.width ?? 0);
+    return {
+      strokeColor: overrideColor || s.strokeColor || s.color || "#000000",
+      strokeWidth,
+      strokeCap: s.strokeCap || s.cap || null,
+      strokeJoin: s.strokeJoin || s.join || null,
+      miterLimit: Number.isFinite(s.miterLimit) ? Number(s.miterLimit) : null,
+      dashPattern: s.dashPattern || null,
+      dashOffset: Number.isFinite(s.dashOffset) ? Number(s.dashOffset) : null,
+      smartStroke: s.smartStroke || null,
+    };
+  }
+
+  /**
    * smartStroke (TSD.SmartStrokeArchive) の strokeName から決定的なブラシ風 dash パターンを生成する
    * @param {object} style
    * @returns {number[] | null}
@@ -169,7 +193,7 @@
       hash ^= name.charCodeAt(i);
       hash = Math.imul(hash, 16777619) >>> 0;
     }
-    const w = Math.max(1, Number(style.strokeWidth) || 1);
+    const w = Math.max(1, Number(style?.strokeWidth ?? style?.width) || 1);
     const unit = Math.max(2, w * 0.8);
     const on = unit * (0.55 + (hash % 45) / 100);
     const off = unit * (0.2 + ((hash >>> 7) % 55) / 100);
@@ -198,16 +222,17 @@
    * @param {string} [overrideColor]
    */
   function applyStrokeStyle(ctx, style, overrideWidth, overrideColor) {
-    ctx.strokeStyle = overrideColor || style.strokeColor || "#000000";
-    ctx.lineWidth = overrideWidth !== undefined ? overrideWidth : Number(style.strokeWidth);
-    if (style.strokeCap) ctx.lineCap = style.strokeCap;
-    if (style.strokeJoin) ctx.lineJoin = style.strokeJoin;
-    if (Number.isFinite(style.miterLimit)) ctx.miterLimit = style.miterLimit;
-    const dash = resolveStrokeDash(style);
+    const norm = normalizeStrokeStyle(style, overrideWidth, overrideColor);
+    ctx.strokeStyle = norm.strokeColor;
+    ctx.lineWidth = norm.strokeWidth;
+    if (norm.strokeCap) ctx.lineCap = norm.strokeCap;
+    if (norm.strokeJoin) ctx.lineJoin = norm.strokeJoin;
+    if (Number.isFinite(norm.miterLimit)) ctx.miterLimit = norm.miterLimit;
+    const dash = resolveStrokeDash(norm);
     if (dash) {
       ctx.setLineDash(dash);
-      if (Number.isFinite(style?.dashOffset) && style.dashOffset !== 0) {
-        ctx.lineDashOffset = Number(style.dashOffset);
+      if (Number.isFinite(norm.dashOffset) && norm.dashOffset !== 0) {
+        ctx.lineDashOffset = norm.dashOffset;
       }
     }
   }
@@ -298,8 +323,9 @@
     if (!hasActiveSmartStroke(style) || !Array.isArray(polylines) || polylines.length === 0) {
       return;
     }
-    const w = Math.max(1, Number(style.strokeWidth) || 1);
-    const color = overrideColor || style.strokeColor || "#000000";
+    const norm = normalizeStrokeStyle(style, undefined, overrideColor);
+    const w = Math.max(1, Number(norm.strokeWidth) || 1);
+    const color = norm.strokeColor;
     const profile = resolveSmartStrokeProfile(style.smartStroke.strokeName);
     const rng = createSmartStrokeRng(
       hashSmartStrokeSeed(style.smartStroke.strokeName, style.smartStroke.randomSeed),
@@ -421,8 +447,9 @@
     const bh = Math.max(0, bounds.maxY - bounds.minY);
     if (bw <= 1e-6 && bh <= 1e-6) return false;
 
-    const w = Math.max(1.5, Number(style.strokeWidth) || 2);
-    const color = overrideColor || style.strokeColor || "#000000";
+    const norm = normalizeStrokeStyle(style, undefined, overrideColor);
+    const w = Math.max(1.5, Number(norm.strokeWidth) || 2);
+    const color = norm.strokeColor;
     const profile = resolveSmartStrokeProfile(style.smartStroke.strokeName);
     const rng = createSmartStrokeRng(
       hashSmartStrokeSeed(style.smartStroke.strokeName, style.smartStroke.randomSeed) ^ 0x9e3779b9,
@@ -461,10 +488,72 @@
     drawSmartStrokeBrush(
       ctx,
       polylines,
-      { ...style, strokeWidth: edgeWidth, strokeColor: color },
+      { ...norm, strokeWidth: edgeWidth, strokeColor: color },
       color,
     );
     return true;
+  }
+
+  /**
+   * ctx 上でトレース済みの現行パスに対し、通常線・破線・smartStroke ブラシを一貫して描画する
+   * @param {object} ctx
+   * @param {object | null | undefined} style
+   * @param {() => Array<Array<{ x: number, y: number }>>} [getPolylinesFn]
+   * @param {number} [overrideWidth]
+   * @param {string} [overrideColor]
+   */
+  function strokeCurrentPath(ctx, style, getPolylinesFn, overrideWidth, overrideColor) {
+    const norm = normalizeStrokeStyle(style, overrideWidth, overrideColor);
+    const hasDash = Boolean(resolveStrokeDash(norm));
+    applyStrokeStyle(ctx, norm);
+    if (hasActiveSmartStroke(norm) && typeof getPolylinesFn === "function") {
+      const prevAlpha = Number.isFinite(Number(ctx.globalAlpha)) ? Number(ctx.globalAlpha) : 1;
+      ctx.save();
+      ctx.globalAlpha = prevAlpha * 0.2;
+      ctx.stroke();
+      ctx.restore();
+      ctx.globalAlpha = prevAlpha;
+      if (hasDash) clearStrokeDash(ctx);
+      drawSmartStrokeBrush(ctx, getPolylinesFn(), norm, norm.strokeColor);
+    } else {
+      ctx.stroke();
+      if (hasDash) clearStrokeDash(ctx);
+    }
+  }
+
+  /**
+   * 矩形枠に対して通常線・破線・smartStroke ブラシを一貫して描画する
+   * @param {object} ctx
+   * @param {number} x
+   * @param {number} y
+   * @param {number} w
+   * @param {number} h
+   * @param {object | null | undefined} style
+   * @param {number} [overrideWidth]
+   * @param {string} [overrideColor]
+   */
+  function strokeRectWithStyle(ctx, x, y, w, h, style, overrideWidth, overrideColor) {
+    const norm = normalizeStrokeStyle(style, overrideWidth, overrideColor);
+    if (hasActiveSmartStroke(norm)) {
+      ctx.beginPath();
+      ctx.rect(x, y, w, h);
+      strokeCurrentPath(
+        ctx,
+        norm,
+        () => [[
+          { x, y },
+          { x: x + w, y },
+          { x: x + w, y: y + h },
+          { x, y: y + h },
+          { x, y },
+        ]],
+      );
+      return;
+    }
+    const hasDash = Boolean(resolveStrokeDash(norm));
+    applyStrokeStyle(ctx, norm);
+    ctx.strokeRect(x, y, w, h);
+    if (hasDash) clearStrokeDash(ctx);
   }
 
   /**
@@ -601,6 +690,7 @@
     applyCanvasShadow,
     clearCanvasShadow,
     drawBoxShadowUnderlay,
+    normalizeStrokeStyle,
     smartStrokeDashPattern,
     hasActiveSmartStroke,
     drawSmartStrokeBrush,
@@ -608,6 +698,8 @@
     resolveStrokeDash,
     applyStrokeStyle,
     clearStrokeDash,
+    strokeCurrentPath,
+    strokeRectWithStyle,
     mapGradientPoint,
     buildCanvasFillStyle,
     drawBitmapWithTechnique,

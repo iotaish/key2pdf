@@ -3,7 +3,7 @@
 (() => {
   const root = globalThis.Key2Pdf ?? (globalThis.Key2Pdf = {});
   const renderer = root._renderer ?? (root._renderer = {});
-  const { withBoxFrame, buildCanvasFillStyle, resolveStrokeDash } = renderer.box;
+  const { withBoxFrame, buildCanvasFillStyle, strokeRectWithStyle } = renderer.box;
   const { SANS_FONT_STACK } = renderer.text;
 
   function drawChartItem(ctx, obj) {
@@ -41,12 +41,16 @@
           }
         }
         if (chart.borderStroke && Number(chart.borderStroke.width) > 0) {
-          ctx.strokeStyle = chart.borderStroke.color || "#000000";
-          ctx.lineWidth = Number(chart.borderStroke.width);
-          const bDash = resolveStrokeDash(chart.borderStroke);
-          if (bDash) ctx.setLineDash(bDash);
-          ctx.strokeRect(obj.x, obj.y, obj.width, obj.height);
-          if (bDash) ctx.setLineDash([]);
+          strokeRectWithStyle(
+            ctx,
+            obj.x,
+            obj.y,
+            obj.width,
+            obj.height,
+            chart.borderStroke,
+            Number(chart.borderStroke.width),
+            chart.borderStroke.color || "#000000",
+          );
         }
 
         const showTitle = typeof chart.title === "string" && chart.title !== "" &&
@@ -110,9 +114,16 @@
             }
           }
           if (chart.legendStroke && Number(chart.legendStroke.width) > 0) {
-            ctx.strokeStyle = chart.legendStroke.color || "#000000";
-            ctx.lineWidth = Number(chart.legendStroke.width);
-            ctx.strokeRect(lx, ly, legendW, boxH);
+            strokeRectWithStyle(
+              ctx,
+              lx,
+              ly,
+              legendW,
+              boxH,
+              chart.legendStroke,
+              Number(chart.legendStroke.width),
+              chart.legendStroke.color || "#000000",
+            );
           }
 
           ctx.font = `${Math.max(9, lineH - 4)}px ${SANS_FONT_STACK}`;

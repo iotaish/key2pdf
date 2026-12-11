@@ -3085,9 +3085,9 @@ Deno.test("Wire Spec: TransformGradient/SmartStroke/Reflection の実バイナ�
     assert.equal(radialOp.y1, 125);
     assert.ok(Math.abs(radialOp.r1 - Math.hypot(100, 50)) < 1e-9);
 
-    // smartStroke: 形状・直線の両方で決定的なブラシ dash が使われる (Chalk2/w4/seed42 と Chalk2/w6/seed7)
+    // smartStroke: 形状（＋反射スライス）・直線の両方で決定的なブラシ dash が使われる
     const dashOps = ops.filter((o) => o.type === "setLineDash" && o.dash.length > 0);
-    assert.equal(dashOps.length, 2);
+    assert.ok(dashOps.length >= 2);
     for (const d of dashOps) {
       assert.equal(d.dash.length, 2);
       assert.ok(d.dash.every((n) => n > 0));
