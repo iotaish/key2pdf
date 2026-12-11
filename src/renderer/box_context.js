@@ -685,7 +685,17 @@
    * @param {number} [overrideWidth]
    * @param {string} [overrideColor]
    */
-  function drawFrameBorder(ctx, rx, ry, absW, absH, frame, strokeColor, strokeWidth) {
+  function drawFrameBorder(
+    ctx,
+    rx,
+    ry,
+    absW,
+    absH,
+    frame,
+    strokeColor,
+    strokeWidth,
+    tracePathFn = null,
+  ) {
     if (!frame?.frameName || absW <= 0 || absH <= 0) return false;
     const scale = Number.isFinite(Number(frame.assetScale)) && Number(frame.assetScale) > 0
       ? Number(frame.assetScale)
@@ -694,6 +704,27 @@
     const color = strokeColor || "#1f2937";
     const name = String(frame.frameName).toLowerCase();
     const baseAlpha = Number.isFinite(Number(ctx.globalAlpha)) ? Number(ctx.globalAlpha) : 1;
+    const cx = rx + absW / 2;
+    const cy = ry + absH / 2;
+
+    const strokeContour = (inset = 0) => {
+      if (inset > 0 && (absW <= inset * 2 || absH <= inset * 2)) return;
+      if (typeof tracePathFn === "function") {
+        if (inset > 0) {
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.scale((absW - inset * 2) / absW, (absH - inset * 2) / absH);
+          ctx.translate(-cx, -cy);
+          tracePathFn();
+          ctx.restore();
+        } else {
+          tracePathFn();
+        }
+        ctx.stroke();
+      } else {
+        ctx.strokeRect(rx + inset, ry + inset, absW - inset * 2, absH - inset * 2);
+      }
+    };
 
     ctx.save();
     if (/shadow|formal|drop/.test(name)) {
@@ -703,30 +734,26 @@
       ctx.shadowOffsetY = Math.max(2, w * 0.45);
       ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = w;
-      ctx.strokeRect(rx, ry, absW, absH);
+      strokeContour(0);
       clearCanvasShadow(ctx);
       ctx.strokeStyle = color;
       ctx.lineWidth = Math.max(1, w * 0.25);
-      ctx.strokeRect(rx, ry, absW, absH);
+      strokeContour(0);
     } else if (/double|headline|ruled|classic/.test(name)) {
       ctx.strokeStyle = color;
       ctx.lineWidth = w;
-      ctx.strokeRect(rx, ry, absW, absH);
+      strokeContour(0);
       const inset = Math.max(2, w * 1.3);
-      if (absW > inset * 2 && absH > inset * 2) {
-        ctx.lineWidth = Math.max(1, w * 0.45);
-        ctx.strokeRect(rx + inset, ry + inset, absW - inset * 2, absH - inset * 2);
-      }
+      ctx.lineWidth = Math.max(1, w * 0.45);
+      strokeContour(inset);
     } else {
       ctx.strokeStyle = color;
       ctx.lineWidth = w;
-      ctx.strokeRect(rx, ry, absW, absH);
+      strokeContour(0);
       const inset = Math.max(1.5, w * 0.8);
-      if (absW > inset * 2 && absH > inset * 2) {
-        ctx.globalAlpha = baseAlpha * 0.45;
-        ctx.lineWidth = Math.max(1, w * 0.35);
-        ctx.strokeRect(rx + inset, ry + inset, absW - inset * 2, absH - inset * 2);
-      }
+      ctx.globalAlpha = baseAlpha * 0.45;
+      ctx.lineWidth = Math.max(1, w * 0.35);
+      strokeContour(inset);
     }
     ctx.globalAlpha = baseAlpha;
     ctx.restore();

@@ -1047,7 +1047,17 @@
           ctx.restore();
         }
         if (style.frame?.frameName) {
-          drawFrameBorder(ctx, rx, ry, absW, absH, style.frame, strokeColor, strokeWidth);
+          drawFrameBorder(
+            ctx,
+            rx,
+            ry,
+            absW,
+            absH,
+            style.frame,
+            strokeColor,
+            strokeWidth,
+            item.pathInfo ? () => traceShapePath(ctx, item.pathInfo, rx, ry, absW, absH) : null,
+          );
         } else if (strokeWidth > 0 && strokeColor) {
           strokeCurrentPath(
             ctx,
@@ -1088,6 +1098,7 @@
     drawConnectionItem,
     traceRoundedRectPath,
     traceShapePath,
+    sampleShapePolylines,
     applyMaskClip,
     drawShapeItem,
   };
