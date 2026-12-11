@@ -8,7 +8,7 @@
     withBoxFrame,
     applyCanvasShadow,
     clearCanvasShadow,
-    clearStrokeDash,
+    strokeCurrentPath,
     buildCanvasFillStyle,
   } = renderer.box;
 
@@ -1363,30 +1363,27 @@
           const bx2 = Math.max(bx1, grp.maxX - ox);
           const by1 = grp.minY + oy;
           const by2 = grp.maxY + oy;
-          ctx.strokeStyle = st.color || "#0f172a";
-          ctx.lineWidth = lw;
-          if (Array.isArray(st.dashPattern) && st.dashPattern.length > 0) {
-            ctx.setLineDash(st.dashPattern.map(Number));
-          } else {
-            ctx.setLineDash([]);
-          }
+          const polylines = [];
           ctx.beginPath();
           if (bMode === 1 || bMode === 3 || bMode === 4) {
             ctx.moveTo(bx1, by1);
             ctx.lineTo(bx2, by1);
+            polylines.push([{ x: bx1, y: by1 }, { x: bx2, y: by1 }]);
           }
           if (bMode === 2 || bMode === 3 || bMode === 4) {
             ctx.moveTo(bx1, by2);
             ctx.lineTo(bx2, by2);
+            polylines.push([{ x: bx1, y: by2 }, { x: bx2, y: by2 }]);
           }
           if (bMode === 4) {
             ctx.moveTo(bx1, by1);
             ctx.lineTo(bx1, by2);
             ctx.moveTo(bx2, by1);
             ctx.lineTo(bx2, by2);
+            polylines.push([{ x: bx1, y: by1 }, { x: bx1, y: by2 }]);
+            polylines.push([{ x: bx2, y: by1 }, { x: bx2, y: by2 }]);
           }
-          ctx.stroke();
-          clearStrokeDash(ctx);
+          strokeCurrentPath(ctx, st, () => polylines, lw, st.color || "#0f172a");
         }
       },
     );

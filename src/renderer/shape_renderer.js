@@ -10,11 +10,8 @@
     clearCanvasShadow,
     drawBoxShadowUnderlay,
     hasActiveSmartStroke,
-    drawSmartStrokeBrush,
     drawSmartStrokeFilledRegion,
-    resolveStrokeDash,
-    applyStrokeStyle,
-    clearStrokeDash,
+    strokeCurrentPath,
     buildCanvasFillStyle,
     drawBitmapWithTechnique,
     drawBoxReflection,
@@ -180,22 +177,6 @@
     ]];
   }
 
-  function strokePathWithStyle(ctx, getPolylinesFn, style, strokeColor) {
-    if (hasActiveSmartStroke(style)) {
-      const prevAlpha = Number.isFinite(Number(ctx.globalAlpha)) ? Number(ctx.globalAlpha) : 1;
-      ctx.save();
-      ctx.globalAlpha = prevAlpha * 0.2;
-      ctx.stroke();
-      ctx.restore();
-      ctx.globalAlpha = prevAlpha;
-      clearStrokeDash(ctx);
-      drawSmartStrokeBrush(ctx, getPolylinesFn(), style, strokeColor);
-    } else {
-      ctx.stroke();
-      clearStrokeDash(ctx);
-    }
-  }
-
   function drawArrowHead(
     ctx,
     tipX,
@@ -265,27 +246,27 @@
       }
     } else {
       const effWidth = Math.max(1.5, Number(strokeWidth) || 2);
-      const effStyle = style ? { ...style, strokeWidth: effWidth } : null;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = effWidth;
-      ctx.lineJoin = lineEnd.lineJoin === 1
-        ? "round"
-        : lineEnd.lineJoin === 2
-        ? "bevel"
-        : (style?.strokeJoin || "miter");
-      ctx.lineCap = style?.strokeCap || "round";
-      if (Number.isFinite(style?.miterLimit)) ctx.miterLimit = style.miterLimit;
+      const effStyle = {
+        ...(style || {}),
+        strokeColor: color,
+        strokeWidth: effWidth,
+        strokeJoin: lineEnd.lineJoin === 1
+          ? "round"
+          : lineEnd.lineJoin === 2
+          ? "bevel"
+          : (style?.strokeJoin || "miter"),
+        strokeCap: style?.strokeCap || "round",
+      };
       if (hasActiveSmartStroke(effStyle)) {
-        const dash = resolveStrokeDash(effStyle);
-        if (dash) {
-          ctx.setLineDash(dash);
-          if (Number.isFinite(effStyle.dashOffset) && effStyle.dashOffset !== 0) {
-            ctx.lineDashOffset = Number(effStyle.dashOffset);
-          }
-        }
-        strokePathWithStyle(ctx, () => sampleArrowHeadPolylines(geom), effStyle, color);
+        strokeCurrentPath(ctx, effStyle, () => sampleArrowHeadPolylines(geom), effWidth, color);
       } else {
-        ctx.stroke();
+        strokeCurrentPath(
+          ctx,
+          { ...effStyle, dashPattern: null, dashOffset: null },
+          null,
+          effWidth,
+          color,
+        );
       }
     }
     ctx.restore();
@@ -598,28 +579,19 @@
       },
       () => {
         applyCanvasShadow(ctx, style.shadow);
-        ctx.strokeStyle = strokeColor;
-        ctx.lineWidth = strokeWidth;
-        ctx.lineCap = style.strokeCap ||
-          (style.headLineEnd || style.tailLineEnd ? "butt" : "round");
-        ctx.lineJoin = style.strokeJoin || "round";
-        if (Number.isFinite(style.miterLimit)) ctx.miterLimit = style.miterLimit;
-        const connDash = resolveStrokeDash(style);
-        if (connDash) {
-          ctx.setLineDash(connDash);
-          if (Number.isFinite(style.dashOffset) && style.dashOffset !== 0) {
-            ctx.lineDashOffset = Number(style.dashOffset);
-          }
-        }
+        const connStyle = {
+          ...style,
+          strokeCap: style.strokeCap ||
+            (style.headLineEnd || style.tailLineEnd ? "butt" : "round"),
+          strokeJoin: style.strokeJoin || "round",
+        };
         if (strokePts.length >= 2) {
           ctx.beginPath();
           ctx.moveTo(strokePts[0].x, strokePts[0].y);
           for (let i = 1; i < strokePts.length; i++) {
             ctx.lineTo(strokePts[i].x, strokePts[i].y);
           }
-          strokePathWithStyle(ctx, () => [strokePts], style, strokeColor);
-        } else {
-          clearStrokeDash(ctx);
+          strokeCurrentPath(ctx, connStyle, () => [strokePts], strokeWidth, strokeColor);
         }
         if (style.shadow) clearCanvasShadow(ctx);
 
@@ -1007,26 +979,19 @@
             const tailTrim = rawTailTrim * trimScale;
             const headTrim = rawHeadTrim * trimScale;
 
-            ctx.strokeStyle = strokeColor;
-            ctx.lineWidth = strokeWidth;
-            ctx.lineCap = style.strokeCap || "butt";
-            if (Number.isFinite(style.miterLimit)) ctx.miterLimit = style.miterLimit;
-            const lineDash = resolveStrokeDash(style);
-            if (lineDash) {
-              ctx.setLineDash(lineDash);
-              if (Number.isFinite(style.dashOffset) && style.dashOffset !== 0) {
-                ctx.lineDashOffset = Number(style.dashOffset);
-              }
-            }
             if (lineLen > tailTrim + headTrim) {
               const pStart = { x: x + ux * tailTrim, y: y + uy * tailTrim };
               const pEnd = { x: x + lineW - ux * headTrim, y: y + lineH - uy * headTrim };
               ctx.beginPath();
               ctx.moveTo(pStart.x, pStart.y);
               ctx.lineTo(pEnd.x, pEnd.y);
-              strokePathWithStyle(ctx, () => [[pStart, pEnd]], style, strokeColor);
-            } else {
-              clearStrokeDash(ctx);
+              strokeCurrentPath(
+                ctx,
+                { ...style, strokeCap: style.strokeCap || "butt" },
+                () => [[pStart, pEnd]],
+                strokeWidth,
+                strokeColor,
+              );
             }
 
             const forwardAngle = Math.atan2(lineH, lineW);
@@ -1081,11 +1046,11 @@
           ctx.restore();
         }
         if (strokeWidth > 0 && strokeColor) {
-          applyStrokeStyle(ctx, style, strokeWidth, strokeColor);
-          strokePathWithStyle(
+          strokeCurrentPath(
             ctx,
-            () => sampleShapePolylines(item.pathInfo, rx, ry, absW, absH),
             style,
+            () => sampleShapePolylines(item.pathInfo, rx, ry, absW, absH),
+            strokeWidth,
             strokeColor,
           );
         }
@@ -1098,9 +1063,13 @@
               ctx.fill();
             }
             if (strokeWidth > 0 && strokeColor) {
-              ctx.strokeStyle = strokeColor;
-              ctx.lineWidth = strokeWidth;
-              ctx.stroke();
+              strokeCurrentPath(
+                ctx,
+                style,
+                () => sampleShapePolylines(item.pathInfo, rx, ry, absW, absH),
+                strokeWidth,
+                strokeColor,
+              );
             }
           });
         }

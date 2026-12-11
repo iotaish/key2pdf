@@ -4,7 +4,7 @@
   const root = globalThis.Key2Pdf ?? (globalThis.Key2Pdf = {});
   const extractor = root._extractor ?? (root._extractor = {});
   const { refId, toRgba, walkStyleChain } = root._shared.style;
-  const { parseFillArchive, parseStrokeArchive } = extractor.style;
+  const { parseFillArchive, parseStrokeArchive, buildCompactStrokeStyle } = extractor.style;
   const { extractRichText } = extractor.text;
 
   /**
@@ -320,11 +320,7 @@
       if (chartStyle.tschchartinfodefaultshowborder !== false) {
         const bs = parseStrokeArchive(chartStyle.tschchartinfodefaultborderstroke);
         if (bs && Number(bs.width) > 0) {
-          details.borderStroke = {
-            color: bs.color || "#000000",
-            width: bs.width,
-            dashPattern: bs.dashPattern ?? null,
-          };
+          details.borderStroke = buildCompactStrokeStyle(bs, "#000000", bs.width);
         }
       }
       if (chartStyle.tschchartinfodefaulttitlecolor) {
@@ -345,11 +341,7 @@
       if (legendStyle.tschlegendmodeldefaultstroke) {
         const ls = parseStrokeArchive(legendStyle.tschlegendmodeldefaultstroke);
         if (ls && Number(ls.width) > 0) {
-          details.legendStroke = {
-            color: ls.color || "#000000",
-            width: ls.width,
-            dashPattern: ls.dashPattern ?? null,
-          };
+          details.legendStroke = buildCompactStrokeStyle(ls, "#000000", ls.width);
         }
       }
     }
