@@ -209,52 +209,10 @@
     return (-(Number(angleDegrees) || 0) * Math.PI) / 180;
   }
 
-  function isDarkColor(color) {
-    if (!color) return false;
-    const m = String(color).match(
-      /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i,
-    );
-    if (!m) return false;
-    const r = Number(m[1]);
-    const g = Number(m[2]);
-    const b = Number(m[3]);
-    const a = m[4] !== undefined ? Number(m[4]) : 1;
-    if (a < 0.35) return false;
-    return 0.299 * r + 0.587 * g + 0.114 * b < 145;
-  }
-
-  function hasDarkShapeOrSceneBackground(block, sceneBackground) {
-    const bgFill = block?.shapeFillColor || block?.boxShapeStyle?.fillColor;
-    if (bgFill) return isDarkColor(bgFill);
-    const bgGrad = block?.shapeFillGradient || block?.boxShapeStyle?.fillGradient;
-    if (bgGrad?.stops?.length) return isDarkColor(bgGrad.stops[0].color);
-    if (sceneBackground?.fillColor) return isDarkColor(sceneBackground.fillColor);
-    if (sceneBackground?.fillGradient?.stops?.length) {
-      return isDarkColor(sceneBackground.fillGradient.stops[0].color);
-    }
-    return false;
-  }
-
-  function resolveReadableColor(rawColor, hasBackground = false) {
-    const color = String(rawColor || "#000000");
-    if (hasBackground) return color;
-    const m = color.match(
-      /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i,
-    );
-    if (!m) return color;
-    const r = Number(m[1]);
-    const g = Number(m[2]);
-    const b = Number(m[3]);
-    const a = m[4] !== undefined ? Number(m[4]) : 1;
-    const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
-    // 白背景上で極端に淡く読みづらい文字色のみ視認可能な濃さへ補正する
-    if (luminance > 205) {
-      const scale = 0.45;
-      return `rgba(${Math.round(r * scale)}, ${Math.round(g * scale)}, ${
-        Math.round(b * scale)
-      }, ${a})`;
-    }
-    return color;
+  function resolveReadableColor(rawColor) {
+    // 文字色はデータ通りの色をそのまま使う。背景なしの淡色文字を自動で暗転させない
+    // (デザイン上意図された薄いグレー文字まで暗くなるのを防ぐ)
+    return String(rawColor || "#000000");
   }
 
   function cubicAxisBounds(p0, p1, p2, p3) {
@@ -1346,17 +1304,18 @@
     const topToAlpha = Number.isFinite(mTop?.alphabeticBaseline) && mTop.alphabeticBaseline < 0
       ? -mTop.alphabeticBaseline
       : null;
-    const rawAscent = topToAlpha ?? (
+    // 実フォントメトリクスをそのまま採用する。経験値範囲 (fontSize * 0.7..0.92 等) への
+    // ハードクランプは行わず、メトリクスが取れない場合のみフォールバック値を使う
+    const ascent = topToAlpha ?? (
       Number.isFinite(mAlpha?.fontBoundingBoxAscent) && mAlpha.fontBoundingBoxAscent > 0
-        ? Math.min(mAlpha.fontBoundingBoxAscent, fontSize * 0.9)
+        ? mAlpha.fontBoundingBoxAscent
         : Number.isFinite(mAlpha?.actualBoundingBoxAscent) && mAlpha.actualBoundingBoxAscent > 0
         ? mAlpha.actualBoundingBoxAscent
         : fontSize * 0.85
     );
-    const ascent = Math.max(fontSize * 0.7, Math.min(fontSize * 0.92, rawAscent));
     const descent =
       Number.isFinite(mAlpha?.fontBoundingBoxDescent) && mAlpha.fontBoundingBoxDescent >= 0
-        ? Math.min(mAlpha.fontBoundingBoxDescent, fontSize * 0.3)
+        ? mAlpha.fontBoundingBoxDescent
         : Number.isFinite(mAlpha?.actualBoundingBoxDescent) && mAlpha.actualBoundingBoxDescent >= 0
         ? mAlpha.actualBoundingBoxDescent
         : fontSize * 0.15;
@@ -1589,7 +1548,6 @@
           const contentLeft = curX + padX;
           ctx.textAlign = "left";
           ctx.textBaseline = "alphabetic";
-          const cellDarkBg = isDarkColor(cellFill);
           for (const line of laidOut) {
             const lineAlign = line.align || cellAlign;
             let lineX = contentLeft;
@@ -1599,7 +1557,7 @@
               lineX = contentLeft + contentW - line.width;
             }
             const baselineY = startY + line.yOffset + line.lineAscent + line.extraAboveBaseline;
-            drawStyledLineRuns(ctx, line, lineX, baselineY, textLines, charCache, cellDarkBg);
+            drawStyledLineRuns(ctx, line, lineX, baselineY, textLines, charCache);
           }
         }
         curX += cw;
@@ -1915,20 +1873,119 @@
     };
   }
 
-  function measureUnwrappedLineWidth(ctx, para, charCache = new Map()) {
-    let total = 0;
-    for (const run of para.runs || []) {
-      ctx.font = buildFont(run);
-      total += measureRunText(ctx, run, String(run.text || ""), charCache);
+  /**
+   * ColumnStyle の段組情報から各段の X オフセットと段幅を計算する
+   * - equal: count 段・段間 gap の等幅段組 (contentW から逆算)
+   * - nonEqual: first + following[{gap, width}] の個別幅段組 (contentW 超過時は比例縮小)
+   * @param {{ mode: string, count?: number, gap?: number, first?: number, following?: Array<{ gap: number, width: number }> } | null} columns
+   * @param {number} contentLeft 段組領域の左端 X (パディング込み)
+   * @param {number} contentW 段組領域の幅 (パディング込み)
+   * @returns {{ columns: Array<{ x: number, width: number }> } | null}
+   */
+  function computeColumnGeometry(columns, contentLeft, contentW) {
+    if (!columns || !Number.isFinite(contentW) || contentW <= 0) return null;
+    let cols = null;
+    if (columns.mode === "equal") {
+      const count = Math.max(1, Math.round(Number(columns.count) || 1));
+      if (count < 2) return null;
+      const gap = Math.max(0, Number(columns.gap) || 0);
+      const colW = (contentW - gap * (count - 1)) / count;
+      if (colW < 20) return null;
+      cols = Array.from({ length: count }, (_, i) => ({
+        x: contentLeft + i * (colW + gap),
+        width: colW,
+      }));
+    } else if (columns.mode === "nonEqual") {
+      const following = Array.isArray(columns.following) ? columns.following : [];
+      if (following.length === 0) return null;
+      const widths = [Number(columns.first) || 0, ...following.map((f) => Number(f?.width) || 0)];
+      const gaps = following.map((f) => Math.max(0, Number(f?.gap) || 0));
+      if (widths.some((w) => w < 20)) return null;
+      const total = widths.reduce((s, w) => s + w, 0) + gaps.reduce((s, g) => s + g, 0);
+      const scale = total > contentW && total > 0 ? contentW / total : 1;
+      cols = [];
+      let x = contentLeft;
+      for (let i = 0; i < widths.length; i++) {
+        cols.push({ x, width: widths[i] * scale });
+        x += widths[i] * scale + (i < gaps.length ? gaps[i] * scale : 0);
+      }
     }
-    return total;
+    if (!cols || cols.length < 2) return null;
+    return { columns: cols };
+  }
+
+  /**
+   * 折り返し済み行列を段へ流し込む。各行に column (段 index) と columnYOffset (段内 Y) を付与し、
+   * 各段の使用インク高さを返す。段の先頭では段落間余白を落とす。
+   * @param {Array<{ x: number, width: number }>} columns
+   * @param {Array<object>} lines 折り返し済み行 (yOffset, lineHeightPx 付き)
+   * @param {number | null} columnHeight 段の高さ (固定高ボックス)。null なら段数でバランスさせる
+   * @returns {Array<number>} 各段の使用高さ
+   */
+  function assignColumnsToLines(columns, lines, columnHeight) {
+    const colCount = columns.length;
+    const colOf = new Array(lines.length).fill(0);
+    // yOffset の差分から前行の行高を引いた分が段落間余白 (段の先頭では落とす)
+    const paraGap = (line, prevY, prevLh) => Math.max(0, line.yOffset - prevY - prevLh);
+    let prevY = 0;
+    let prevLh = 0;
+    if (columnHeight === null) {
+      // 自動高さボックス: 行数を段数で割り、均等にバランスさせる
+      const per = Math.max(1, Math.ceil(lines.length / colCount));
+      for (let i = 0; i < lines.length; i++) {
+        colOf[i] = Math.min(colCount - 1, Math.floor(i / per));
+      }
+    } else {
+      let colIdx = 0;
+      let colUsed = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const gap = paraGap(line, prevY, prevLh);
+        if (
+          colIdx < colCount - 1 &&
+          colUsed > 0 &&
+          colUsed + gap + line.lineHeightPx > columnHeight
+        ) {
+          colIdx++;
+          colUsed = line.lineHeightPx;
+        } else {
+          colUsed += gap + line.lineHeightPx;
+        }
+        colOf[i] = colIdx;
+        prevY = line.yOffset;
+        prevLh = line.lineHeightPx;
+      }
+    }
+    const colYs = new Array(colCount).fill(0);
+    prevY = 0;
+    prevLh = 0;
+    let lastCol = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const c = colOf[i];
+      const gap = paraGap(line, prevY, prevLh);
+      line.column = c;
+      if (c !== lastCol) {
+        // 段の先頭: 段落間余白は引き継がない
+        line.columnYOffset = 0;
+        colYs[c] = line.lineHeightPx;
+      } else {
+        colYs[c] += gap;
+        line.columnYOffset = colYs[c];
+        colYs[c] += line.lineHeightPx;
+      }
+      prevY = line.yOffset;
+      prevLh = line.lineHeightPx;
+      lastCol = c;
+    }
+    return colYs;
   }
 
   /**
    * 折り返し済み 1 行の文字ランを装飾 (背景・太字/斜体・上下付き・baselineShift・tracking・タブ・palt・下線/取り消し線) 付きで描画し、
    * 透明テキスト層 (textLines / pdfRuns) へも出力する。drawRichTextItem と表セル描画で共有する
    */
-  function drawStyledLineRuns(ctx, line, lineStartX, baselineY, textLines, charCache, hasDarkBg) {
+  function drawStyledLineRuns(ctx, line, lineStartX, baselineY, textLines, charCache) {
     const pdfRuns = [];
     let curX = lineStartX;
     const { lineAscent, lineDescent } = line;
@@ -1944,10 +2001,7 @@
         );
       }
       ctx.font = run.font;
-      const fillColor = resolveReadableColor(
-        run.color,
-        Boolean(run.backgroundColor) || hasDarkBg,
-      );
+      const fillColor = resolveReadableColor(run.color);
       const baseFs = Math.max(10, Number(run.fontSize) || 20);
       const fs = run.superscript === 1 || run.superscript === 2
         ? Math.max(8, Math.round(baseFs * 0.65))
@@ -2108,7 +2162,6 @@
     _sceneH,
     textLines = null,
     charCache = new Map(),
-    sceneBackground = null,
   ) {
     const pad = block.padding || { top: 4, right: 4, bottom: 4, left: 4 };
     const align = block.align || "left";
@@ -2142,18 +2195,26 @@
       ? Number.POSITIVE_INFINITY
       : Math.max(20, rawW - pad.left - pad.right);
 
-    // スライド上部の1行見出しは右上ページ番号と重ならないよう幅・倍率を調整する
-    const isHeaderTitle = !String(block.plainText || "").includes("\n") &&
-      boxTop < 90 &&
-      align === "left" &&
-      wrapWidth > 400;
-    let headerScale = 1;
-    if (isHeaderTitle && paragraphs.length === 1) {
-      const headerLimit = Math.max(400, sceneW - block.x - pad.left - 64);
-      wrapWidth = Math.min(wrapWidth, headerLimit);
-      const unwrappedW = measureUnwrappedLineWidth(ctx, paragraphs[0]);
-      if (unwrappedW > wrapWidth) {
-        headerScale = Math.max(0.88, (wrapWidth - 4) / unwrappedW);
+    // ColumnStyle 多段組: 段数・段間から各段の X オフセットと段幅を計算し、段幅で折り返す
+    // (幅自動フィットのボックスは段組対象外)
+    const columnGeom = isAutoWidthBox
+      ? null
+      : computeColumnGeometry(block.columns, boxLeft + pad.left, wrapWidth);
+    if (columnGeom) {
+      // 個別幅段組では最も狭い段幅で折り返し、全段で溢れないようにする
+      wrapWidth = Math.min(...columnGeom.columns.map((c) => c.width));
+    }
+
+    // スライド上部の1行見出しは右上ページ番号と重ならないよう折り返し幅のみ調整する
+    // (フォントサイズはデータ通りを維持し、自動縮小は行わない)
+    if (!columnGeom) {
+      const isHeaderTitle = !String(block.plainText || "").includes("\n") &&
+        boxTop < 90 &&
+        align === "left" &&
+        wrapWidth > 400;
+      if (isHeaderTitle && paragraphs.length === 1) {
+        const headerLimit = Math.max(400, sceneW - block.x - pad.left - 64);
+        wrapWidth = Math.min(wrapWidth, headerLimit);
       }
     }
 
@@ -2203,7 +2264,7 @@
       return out;
     };
 
-    let wrappedLines = layoutParagraphs(headerScale);
+    let wrappedLines = layoutParagraphs(1);
     if (wrappedLines.length === 0) return;
 
     if (block.shrinkToFit && hasExplicitHeight) {
@@ -2216,11 +2277,18 @@
           l.yOffset + l.extraAboveBaseline + l.lineAscent + l.lineDescent - f.extraAboveBaseline,
         );
       };
-      let s = headerScale;
+      let s = 1;
       while (s > 0.4 && calcInkH(wrappedLines) > contentH) {
         s = Math.max(0.4, s - 0.1);
         wrappedLines = layoutParagraphs(s);
       }
+    }
+
+    // 多段組: 折り返し済み行を段へ流し込み、各段の使用高さを得る
+    let columnInkHeights = null;
+    if (columnGeom) {
+      const columnHeight = hasExplicitHeight ? Math.max(0, rawH - pad.top - pad.bottom) : null;
+      columnInkHeights = assignColumnsToLines(columnGeom.columns, wrappedLines, columnHeight);
     }
 
     const firstLine = wrappedLines[0];
@@ -2251,6 +2319,23 @@
     // 自動高さ (!hasExplicitHeight) の場合、boxTop は extractor でアンカー計算済み
     // (resolvedY) のため、startY = boxTop + pad.top で統一し、
     // テキストが必ず背景 (boxShapeStyle) 内に収まるようにする
+
+    // 多段組時の各段の開始 Y。垂直揃えは段ごとのインク高さに対して適用する
+    let columnStartYs = null;
+    if (columnGeom) {
+      const contentH = hasExplicitHeight ? Math.max(0, rawH - pad.top - pad.bottom) : 0;
+      columnStartYs = columnGeom.columns.map((_c, c) => {
+        if (!hasExplicitHeight) return boxTop + pad.top;
+        const colInkH = columnInkHeights[c] || 0;
+        if (block.verticalAlign === "middle") {
+          return boxTop + pad.top + Math.max(0, (contentH - colInkH) / 2);
+        }
+        if (block.verticalAlign === "bottom") {
+          return boxTop + pad.top + Math.max(0, contentH - colInkH);
+        }
+        return boxTop + pad.top;
+      });
+    }
 
     ctx.save();
     if (block.angle) {
@@ -2291,12 +2376,17 @@
     ctx.textBaseline = "alphabetic";
 
     for (const line of wrappedLines) {
-      const curY = startY + line.yOffset;
+      // 多段組時は行が流し込まれた段の X オフセット・段幅・開始 Y を使う
+      const colIdx = columnGeom ? line.column || 0 : -1;
+      const col = colIdx >= 0 ? columnGeom.columns[colIdx] : null;
+      const curY = col ? columnStartYs[colIdx] + (line.columnYOffset || 0) : startY + line.yOffset;
       const lineAlign = line.align || align;
-      const contentLeft = effectiveLeft + pad.left + (line.indentLeft || 0);
+      const baseLeft = col ? col.x : effectiveLeft + pad.left;
+      const baseWidth = col ? col.width : effectiveW - pad.left - pad.right;
+      const contentLeft = baseLeft + (line.indentLeft || 0);
       const contentW = Math.max(
         20,
-        effectiveW - pad.left - pad.right - (line.indentLeft || 0) - (line.indentRight || 0),
+        baseWidth - (line.indentLeft || 0) - (line.indentRight || 0),
       );
       let curX = contentLeft;
       if (lineAlign === "center") {
@@ -2320,7 +2410,6 @@
         baselineY,
         textLines,
         charCache,
-        hasDarkShapeOrSceneBackground(block, sceneBackground),
       );
     }
     ctx.restore();
@@ -2512,7 +2601,7 @@
               drawShapeItem(ctx, item);
             }
           } else if (item.kind === "text") {
-            drawRichTextItem(ctx, item, sceneW, sceneH, textLines, charCache, scene.background);
+            drawRichTextItem(ctx, item, sceneW, sceneH, textLines, charCache);
           }
         } catch {
           // 個別要素のエラーでページ全体の描画を中断しない
