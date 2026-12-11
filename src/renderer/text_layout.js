@@ -1092,7 +1092,12 @@
     const hasExplicitHeight = Number(block.geomHeight || 0) > 0 || Boolean(block.hasExplicitBox);
 
     let wrapWidth = isAutoWidthBox
-      ? Number.POSITIVE_INFINITY
+      ? (align === "left" &&
+          Math.abs(Number(block.angle || 0)) < 0.01 &&
+          boxLeft >= 0 &&
+          boxLeft < sceneW - 100
+        ? Math.max(200, Math.max(rawW, sceneW - boxLeft) - pad.left - pad.right)
+        : Number.POSITIVE_INFINITY)
       : Math.max(20, rawW - pad.left - pad.right);
 
     const columnGeom = isAutoWidthBox
