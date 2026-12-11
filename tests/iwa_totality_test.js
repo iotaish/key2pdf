@@ -2500,3 +2500,171 @@ Deno.test("Spec Wave 2c: TST 非表示行/列フィルタ・Merge再マップ・
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("Wire Spec: TransformGradient/SmartStroke/Reflection の実バイナリ抽出と放射座標・ブラシdash・反射描画を検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const iwa = buildIwaBytes(rt, [
+      {
+        id: 1,
+        messages: [{
+          type: 2,
+          data: {
+            size: { width: 1920, height: 1080 },
+            slideTree: { slides: [ref(2)] },
+          },
+        }],
+      },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3), isHidden: false } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(20), ref(21)] } }] },
+      {
+        id: 20,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 100, y: 100 }, size: { width: 200, height: 100 } },
+              },
+              style: ref(301),
+              pathsource: {
+                scalarPathSource: { type: 0, scalar: 14, naturalSize: { width: 200, height: 100 } },
+              },
+            },
+          },
+        }],
+      },
+      {
+        // 直線 (高さ0) にも smartStroke のブラシ dash が適用される
+        id: 21,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 100, y: 400 }, size: { width: 300, height: 0 } },
+              },
+              style: ref(302),
+            },
+          },
+        }],
+      },
+      {
+        // 2025: TSD 系プロパティは super.shapeProperties (実スキーマの配置)
+        id: 301,
+        messages: [{
+          type: 2025,
+          data: {
+            super: {
+              shapeProperties: {
+                fill: {
+                  gradient: {
+                    type: 1, // Radial
+                    opacity: 0.5,
+                    transformgradient: {
+                      start: { x: 25, y: 25 },
+                      end: { x: 75, y: 75 },
+                      baseNaturalSize: { width: 100, height: 100 },
+                    },
+                    stops: [
+                      { fraction: 0, color: { r: 1, g: 0, b: 0, a: 1 } },
+                      { fraction: 1, color: { r: 0, g: 0, b: 1, a: 1 } },
+                    ],
+                  },
+                },
+                stroke: {
+                  color: { r: 0, g: 0, b: 0, a: 1 },
+                  width: 4,
+                  pattern: { type: 1 },
+                  smartStroke: { strokeName: "Chalk2", randomSeed: 42, patternOffsetDistance: 3.5 },
+                },
+                reflection: { opacity: 0.5 },
+              },
+            },
+          },
+        }],
+      },
+      {
+        id: 302,
+        messages: [{
+          type: 3015,
+          data: {
+            shapeProperties: {
+              stroke: {
+                color: { r: 0.1, g: 0.1, b: 0.1, a: 1 },
+                width: 6,
+                smartStroke: { strokeName: "Chalk2", randomSeed: 7 },
+              },
+            },
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Index/Document.iwa": iwa } });
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    assert.equal(doc.scenes.length, 1);
+    const items = doc.scenes[0].items;
+
+    const shape = items.find((i) => i.id === "20");
+    const g = shape.shapeStyle.fillGradient;
+    assert.equal(g.type, "radial");
+    assert.deepEqual(g.start, { x: 25, y: 25 });
+    assert.deepEqual(g.end, { x: 75, y: 75 });
+    assert.deepEqual(g.baseNaturalSize, { width: 100, height: 100 });
+    assert.equal(g.opacity, 0.5);
+    assert.equal(g.stops.length, 2);
+    assert.deepEqual(shape.shapeStyle.smartStroke, {
+      strokeName: "Chalk2",
+      randomSeed: 42,
+      patternOffsetDistance: 3.5,
+    });
+    assert.deepEqual(shape.shapeStyle.reflection, { opacity: 0.5, transparency: 0.5 });
+
+    const line = items.find((i) => i.id === "21");
+    assert.equal(line.shapeStyle.smartStroke.strokeName, "Chalk2");
+    assert.equal(line.shapeStyle.smartStroke.randomSeed, 7);
+    assert.equal(line.shapeStyle.reflection, null);
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc, { keyBytes });
+    assert.equal(res.ok, true);
+    verifyPdfStructure(res.pdfBytes);
+
+    // 放射グラデーション: (25,25)->(150,125), (75,75)->(250,175), r1=hypot(100,50)
+    const radialOp = ops.find((o) => o.type === "createRadialGradient");
+    assert.ok(radialOp);
+    assert.equal(radialOp.x0, 150);
+    assert.equal(radialOp.y0, 125);
+    assert.equal(radialOp.r0, 0);
+    assert.equal(radialOp.x1, 250);
+    assert.equal(radialOp.y1, 175);
+    assert.ok(Math.abs(radialOp.r1 - Math.hypot(100, 50)) < 1e-9);
+
+    // smartStroke: 形状・直線の両方で決定的なブラシ dash が使われる (Chalk2/w4/seed42 と Chalk2/w6/seed7)
+    const dashOps = ops.filter((o) => o.type === "setLineDash" && o.dash.length > 0);
+    assert.equal(dashOps.length, 2);
+    for (const d of dashOps) {
+      assert.equal(d.dash.length, 2);
+      assert.ok(d.dash.every((n) => n > 0));
+    }
+    assert.ok(dashOps.some((d) => Math.abs(d.dash[0] - 2.816) < 1e-9)); // w4 seed7相当のphase0
+    // 同じ strokeName 由来のパターンはストローク名で決定論的 (幅でのみスケール)
+    const w6 = dashOps.find((d) => Math.abs(d.dash[0] - 2.816) < 1e-9);
+    assert.ok(w6);
+
+    // 反射: scale(1,-1) のミラーパスが3スライス + 帯クリップで形状直下に描かれる
+    const flips = ops.filter((o) => o.type === "scale" && o.sx === 1 && o.sy === -1);
+    assert.equal(flips.length, 3);
+    assert.ok(ops.filter((o) => o.type === "clip").length >= 4);
+    assert.ok(ops.some((o) => o.type === "translate" && o.x === 0 && o.y === 400)); // 2*(100+100)
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
