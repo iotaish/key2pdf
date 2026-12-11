@@ -1906,7 +1906,11 @@
             pathsource?.editableBezierPathSource?.naturalSize ||
             pathsource?.calloutPathSource?.naturalSize ||
             pathsource?.scalarPathSource?.naturalSize ||
-            pathsource?.pointPathSource?.naturalSize;
+            pathsource?.pointPathSource?.naturalSize ||
+            // 3005 ImageArchive は geometry.size が無い場合 naturalSize / originalSize に実寸を持つ
+            ((type === 3005 || type === 3007)
+              ? (data.naturalSize || data.originalSize)
+              : undefined);
           const natW = Number(natSize?.width || 0);
           const natH = Number(natSize?.height || 0);
 
@@ -1974,16 +1978,26 @@
           if (type === 3005 || type === 3007) {
             const mediaId = type === 3007
               ? (refId(data.posterImageData) || refId(data.databasePosterImageData))
-              : refId(data.data);
+              : (refId(data.data) || refId(data.databaseData));
             const media = await loadMediaById(mediaId);
+            // 3005: thumbnailData / databaseThumbnailData はプライマリメディアが
+            // %PDF- 等でレンダリング不能な場合の代替画像 (レンダラ側で優先解決される)
+            let thumbnailMedia = null;
+            if (type === 3005) {
+              const thumbId = refId(data.thumbnailData) || refId(data.databaseThumbnailData);
+              if (thumbId) thumbnailMedia = await loadMediaById(thumbId);
+            }
             let maskRect = null;
             let maskPath = null;
+            let maskAngle = 0;
             if (type === 3005) {
               const maskId = refId(data.mask);
               if (maskId) {
                 const maskMsg = (un.get(maskId)?.messages || []).find((m) => m?.info?.type === 3006)
                   ?.data;
                 const maskGeom = getGeometry(maskMsg);
+                // MaskArchive.geometry は画像ローカル座標で保持され、angle は画像に対する相対回転
+                maskAngle = Number(maskGeom?.angle || 0);
                 if (maskGeom?.size?.width > 0 && maskGeom?.size?.height > 0) {
                   maskRect = {
                     x: Number(maskGeom.position?.x || 0),
@@ -2000,6 +2014,8 @@
                 }
               }
             }
+            const thumbnailBytes = thumbnailMedia?.bytes || null;
+            const thumbnailMimeType = thumbnailMedia?.mimeType || "image/png";
             items.push({
               id: drawableId,
               kind: "image",
@@ -2012,8 +2028,13 @@
               opacity: Number.isFinite(shapeStyle.opacity) ? shapeStyle.opacity : 1,
               maskRect,
               maskPath,
+              maskAngle,
               bytes: media?.bytes || null,
               mimeType: media?.mimeType || "image/png",
+              thumbnailBytes,
+              thumbnailMimeType,
+              fallbackBytes: thumbnailBytes,
+              fallbackMimeType: thumbnailMimeType,
             });
             return;
           }
