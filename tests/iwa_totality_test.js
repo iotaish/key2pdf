@@ -2345,6 +2345,169 @@ Deno.test("Spec Wave 2b: TSWP Highlight(2013)・Attachment(2008/2043)・DateSmar
   }
 });
 
+Deno.test("Spec Wave 2d: 実スキーマ DateTimeSmartField(2034) の ICU format/localeIdentifier/dateStyle・Hyperlink(2032) 表示テキスト優先・Placeholder(2031) を検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  // 2024-03-05 13:04:05 UTC (火曜日) の Apple epoch 秒
+  const SEC = (Date.UTC(2024, 2, 5, 13, 4, 5) - Date.UTC(2001, 0, 1)) / 1000;
+
+  const boxEntry = (id, storageId) => ({
+    id,
+    messages: [{
+      type: 2011,
+      data: {
+        super: {
+          super: {
+            geometry: { position: { x: 40, y: 40 }, size: { width: 500, height: 40 } },
+          },
+        },
+        ownedStorage: ref(storageId),
+        isTextBox: true,
+      },
+    }],
+  });
+  const storageEntry = (id, text, fieldId) => ({
+    id,
+    messages: [{
+      type: 2001,
+      data: {
+        text: [text],
+        tableSmartfield: { entries: [{ characterIndex: 0, object: ref(fieldId) }] },
+      },
+    }],
+  });
+
+  try {
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      {
+        id: 3,
+        messages: [{
+          type: 5,
+          data: {
+            drawablesZOrder: [
+              ref(10),
+              ref(11),
+              ref(12),
+              ref(13),
+              ref(14),
+              ref(15),
+              ref(16),
+              ref(17),
+            ],
+          },
+        }],
+      },
+      boxEntry(10, 110),
+      storageEntry(110, "\uFFFC", 200),
+      // 2034: format "yyyy/MM/dd" (ICU) + localeIdentifier
+      {
+        id: 200,
+        messages: [{
+          type: 2034,
+          data: { format: "yyyy/MM/dd", localeIdentifier: "en_US", date: { seconds: SEC } },
+        }],
+      },
+      boxEntry(11, 111),
+      storageEntry(111, "\uFFFC", 201),
+      // 2034: format "M月d日" + ja_JP (CJK リテラル混在パターン)
+      {
+        id: 201,
+        messages: [{
+          type: 2034,
+          data: { format: "M月d日", localeIdentifier: "ja_JP", date: { seconds: SEC } },
+        }],
+      },
+      boxEntry(12, 112),
+      storageEntry(112, "\uFFFC", 202),
+      // 2034: 時刻フォーマット "EEEE, MMMM d, y h:mm:ss a" (en_US)
+      {
+        id: 202,
+        messages: [{
+          type: 2034,
+          data: {
+            format: "EEEE, MMMM d, y h:mm:ss a",
+            localeIdentifier: "en_US",
+            date: { seconds: SEC },
+          },
+        }],
+      },
+      boxEntry(13, 113),
+      storageEntry(113, "\uFFFC", 203),
+      // 2034: format 無し + dateStyle=3 (long) / timeStyle=1 (short) のみ
+      {
+        id: 203,
+        messages: [{
+          type: 2034,
+          data: { localeIdentifier: "en_US", dateStyle: 3, timeStyle: 1, date: { seconds: SEC } },
+        }],
+      },
+      boxEntry(14, 114),
+      storageEntry(114, "\uFFFC", 204),
+      // 2034: 引用リテラル "yyyy'年'M'月'd'日'" + ja_JP
+      {
+        id: 204,
+        messages: [{
+          type: 2034,
+          data: {
+            format: "yyyy'年'M'月'd'日'",
+            localeIdentifier: "ja_JP",
+            date: { seconds: SEC },
+          },
+        }],
+      },
+      boxEntry(15, 115),
+      storageEntry(115, "製品サイトへ", 205),
+      // 2032 HyperlinkFieldArchive: ストレージの実表示テキストを urlRef で上書きしない
+      { id: 205, messages: [{ type: 2032, data: { urlRef: "https://example.com/" } }] },
+      boxEntry(16, 116),
+      storageEntry(116, "\uFFFC", 206),
+      // 2032: \uFFFC のみの場合は urlRef をフォールバック表示 (スライド番号で上書きされない)
+      { id: 206, messages: [{ type: 2032, data: { urlRef: "https://example.com/x" } }] },
+      boxEntry(17, 117),
+      storageEntry(117, "\uFFFC", 207),
+      // 2031 PlaceholderSmartFieldArchive: scriptTag/localizable のみ (\uFFFC のみでは空)
+      { id: 207, messages: [{ type: 2031, data: { scriptTag: "title", localizable: true } }] },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, {
+      iwaFiles: { "Index/Slide.iwa": iwa },
+    });
+
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const items = doc.scenes[0].items;
+    const plain = (id) => items.find((i) => i.id === `text-${id}`)?.plainText;
+
+    assert.equal(plain(10), "2024/03/05");
+    assert.equal(plain(11), "3月5日");
+    assert.equal(plain(12), "Tuesday, March 5, 2024 1:04:05 PM");
+    assert.equal(plain(13), "March 5, 2024, 1:04 PM");
+    assert.equal(plain(14), "2024年3月5日");
+    assert.equal(plain(15), "製品サイトへ");
+    assert.equal(plain(16), "https://example.com/x");
+    assert.equal(items.find((i) => i.id === "text-17"), undefined);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "2024/03/05"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "3月5日"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "製品サイトへ"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "https://example.com/x"));
+    assert.ok(!ops.some((o) => o.type === "fillText" && o.text === "https://example.com/"));
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
 Deno.test("Spec Wave 2c: TST 非表示行/列フィルタ・Merge再マップ・CellStyle(6004)・Dateセル(l=5)を検証する", async () => {
   const rt = await loadRealIworkRuntime();
   const originalParser = globalThis.ManabaExtIworkParser;
