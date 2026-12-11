@@ -22,6 +22,8 @@ import {
   SUPPORTED_ARCHIVE_TYPES,
   UNSUPPORTED_VISUAL_TYPES,
 } from "./iwa_totality_manifest.js";
+import { FIELD_COVERAGE_MANIFEST, getTrackedFieldSchemas } from "./iwa_field_manifest.js";
+import { MODULE_FILES } from "../scripts/module_files.js";
 
 const { Key2Pdf, RichKeynoteExtractor, CanvasRenderer, ZipReader } = globalThis.Key2Pdf;
 
@@ -4317,6 +4319,577 @@ Deno.test("Wire E2E: 回転テキストボックス (geometry.angle=90) の PDF 
     assert.equal(
       pdfLatin1.includes(`1 0 0 1 ${fmt(f2.x * 0.5)} ${fmt(540 - f2.y * 0.5)} Tm\n`),
       true,
+    );
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("Architecture SSOT: src/ の全 .js ファイルが MODULE_FILES および tests/load_key2pdf.js と完全一致する", async () => {
+  const actualFiles = [];
+  const collect = async (dir, prefix) => {
+    for await (const entry of Deno.readDir(dir)) {
+      const rel = `${prefix}/${entry.name}`;
+      if (entry.isDirectory) {
+        await collect(new URL(`${entry.name}/`, dir), rel);
+      } else if (entry.isFile && entry.name.endsWith(".js")) {
+        actualFiles.push(rel);
+      }
+    }
+  };
+  await collect(new URL("../src/", import.meta.url), "src");
+
+  assert.equal(new Set(MODULE_FILES).size, MODULE_FILES.length, "MODULE_FILES に重複がないこと");
+  assert.deepEqual([...actualFiles].sort(), [...MODULE_FILES].sort());
+
+  const loaderText = await Deno.readTextFile(new URL("./load_key2pdf.js", import.meta.url));
+  const loaderImports = [...loaderText.matchAll(/^import "\.\.\/([^"]+)";$/gm)].map((m) => m[1]);
+  assert.deepEqual(loaderImports, MODULE_FILES);
+
+  // 全 src/ モジュールはスクリプト連結可能な純 IIFE であり top-level ES import/export を含まないこと
+  for (const rel of MODULE_FILES) {
+    const code = await Deno.readTextFile(new URL(`../${rel}`, import.meta.url));
+    assert.equal(
+      /^\s*(?:import|export)\s/m.test(code),
+      false,
+      `${rel} must remain a pure IIFE without static ES import/export`,
+    );
+  }
+});
+
+Deno.test("Field Totality Manifest: 主要69メッセージ型・711フィールドが実スキーマと全単射を成し supported 全フィールドが src/ で参照されている", async () => {
+  const rt = await loadRealIworkRuntime();
+  const schemas = getTrackedFieldSchemas(rt);
+  assert.equal(Object.keys(schemas).length, 69);
+
+  let allSrc = "";
+  for (const rel of MODULE_FILES) {
+    allSrc += "\n" + await Deno.readTextFile(new URL(`../${rel}`, import.meta.url));
+  }
+
+  assert.deepEqual(
+    Object.keys(FIELD_COVERAGE_MANIFEST).sort(),
+    Object.keys(schemas).sort(),
+  );
+
+  let totalFields = 0;
+  for (const [typeName, realFields] of Object.entries(schemas)) {
+    totalFields += realFields.length;
+    const entry = FIELD_COVERAGE_MANIFEST[typeName];
+    const seen = new Set();
+    for (const cat of ["supported", "deferred", "ignored"]) {
+      for (const f of entry[cat] || []) {
+        assert.equal(seen.has(f), false, `duplicate field ${typeName}.${f}`);
+        seen.add(f);
+      }
+    }
+    const realSet = new Set(realFields);
+    for (const f of realFields) {
+      assert.equal(seen.has(f), true, `uncategorized field ${typeName}.${f}`);
+    }
+    for (const f of seen) {
+      assert.equal(realSet.has(f), true, `unknown manifest field ${typeName}.${f}`);
+    }
+    const extSet = new Set(entry.external || []);
+    for (const f of entry.supported || []) {
+      if (extSet.has(f)) continue;
+      assert.equal(
+        new RegExp(`\\b${f}\\b`).test(allSrc),
+        true,
+        `supported field ${typeName}.${f} is not referenced anywhere in src/`,
+      );
+    }
+  }
+  assert.equal(totalFields, 711);
+});
+
+Deno.test("Wire E2E: TSD.MediaStyleArchive(3016) の opacity・stroke・shadow・reflection が画像に反映される", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const originalCreateImageBitmap = globalThis.createImageBitmap;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+  globalThis.createImageBitmap = () => Promise.resolve({ width: 120, height: 80, close() {} });
+
+  try {
+    const png = makeMinimalPngBytes();
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(10)] } }] },
+      {
+        id: 10,
+        messages: [{
+          type: 3005,
+          data: {
+            super: {
+              geometry: { position: { x: 100, y: 120 }, size: { width: 200, height: 100 } },
+            },
+            style: ref(20),
+            data: { identifier: 101 },
+          },
+        }],
+      },
+      {
+        id: 20,
+        messages: [{
+          type: 3016,
+          data: {
+            mediaProperties: {
+              opacity: 0.75,
+              stroke: { color: { r: 1, g: 0, b: 0, a: 1 }, width: 4, pattern: { type: 1 } },
+              shadow: {
+                isEnabled: true,
+                color: { r: 0, g: 0, b: 0, a: 0.5 },
+                angle: 315,
+                offset: 6,
+                radius: 8,
+              },
+              reflection: { opacity: 0.6 },
+            },
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, {
+      iwaFiles: { "Index/Slide.iwa": iwa },
+      extraFiles: { "Data/photo-101.png": png },
+    });
+
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+    const img = doc.scenes[0].items.find((i) => i.kind === "image");
+    assert.ok(img);
+    assert.equal(img.opacity, 0.75);
+    assert.ok(img.mediaStyle);
+    assert.equal(img.mediaStyle.strokeWidth, 4);
+    assert.equal(img.mediaStyle.strokeColor, "rgba(255, 0, 0, 1)");
+    assert.equal(img.mediaStyle.shadow.radius, 8);
+    assert.ok(Math.abs(img.mediaStyle.reflection.opacity - 0.6) < 1e-6);
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+
+    // 本体 drawImage (shadowBlur=8, globalAlpha=0.75) + 反射3スライス drawImage (shadowBlur=0)
+    const drawOps = ops.filter((o) => o.type === "drawImage");
+    assert.equal(drawOps.length, 4);
+    assert.ok(Math.abs(drawOps[0].globalAlpha - 0.75) < 1e-9);
+    assert.equal(drawOps[0].shadowBlur, 8);
+    assert.equal(drawOps[1].shadowBlur, 0);
+    // MediaStyle strokeRect
+    const borderRect = ops.find((o) => o.type === "strokeRect");
+    assert.ok(borderRect);
+    assert.equal(borderRect.strokeStyle, "rgba(255, 0, 0, 1)");
+    assert.equal(borderRect.lineWidth, 4);
+    // 反射用垂直反転 scale(1,-1) が3回
+    assert.equal(ops.filter((o) => o.type === "scale" && o.sx === 1 && o.sy === -1).length, 3);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+    globalThis.createImageBitmap = originalCreateImageBitmap;
+  }
+});
+
+Deno.test("Wire E2E: TSWP.ShapeStyleArchive(2025) の shrinkToFit/columns、CharacterStyle(2021) の *Null 上書き、TSD.ShapeArchive 直付け矢尻を検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(10), ref(11)] } }] },
+      {
+        id: 10,
+        messages: [{
+          type: 2011,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 40, y: 40 }, size: { width: 420, height: 140 } },
+              },
+              style: ref(20),
+            },
+            ownedStorage: ref(30),
+            isTextBox: true,
+          },
+        }],
+      },
+      {
+        id: 20,
+        messages: [{
+          type: 2025,
+          data: {
+            shapeProperties: {
+              shrinkToFit: true,
+              columns: { equalColumns: { count: 2, gap: 20 } },
+            },
+          },
+        }],
+      },
+      {
+        id: 30,
+        messages: [{
+          type: 2001,
+          data: {
+            text: ["赤文字既定カラーへ戻る"],
+            tableParaStyle: { entries: [{ characterIndex: 0, object: ref(40) }] },
+            tableCharStyle: { entries: [{ characterIndex: 3, object: ref(41) }] },
+          },
+        }],
+      },
+      {
+        id: 40,
+        messages: [{
+          type: 2022,
+          data: {
+            charProperties: {
+              fontSize: 22,
+              fontColor: { r: 1, g: 0, b: 0, a: 1 },
+              shadow: { isEnabled: true, offset: 3, radius: 5 },
+              tsdStroke: { color: { r: 0, g: 0, b: 1, a: 1 }, width: 2, pattern: { type: 1 } },
+            },
+          },
+        }],
+      },
+      {
+        id: 41,
+        messages: [{
+          type: 2021,
+          data: {
+            charProperties: {
+              fontColorNull: true,
+              shadowNull: true,
+              tsdStrokeNull: true,
+            },
+          },
+        }],
+      },
+      // TSD.ShapeArchive 直付けの headLineEnd (実線矢印) / tailLineEnd ("none" でスタイル矢尻をクリア)
+      {
+        id: 11,
+        messages: [{
+          type: 3004,
+          data: {
+            super: { geometry: { position: { x: 40, y: 240 }, size: { width: 200, height: 0 } } },
+            style: ref(21),
+            headLineEnd: { identifier: "arrow", isFilled: true },
+            tailLineEnd: { identifier: "none" },
+          },
+        }],
+      },
+      {
+        id: 21,
+        messages: [{
+          type: 3015,
+          data: {
+            shapeProperties: {
+              stroke: { color: { r: 0, g: 0, b: 0, a: 1 }, width: 4, pattern: { type: 1 } },
+              tailLineEnd: { identifier: "circle", isFilled: true },
+            },
+          },
+        }],
+      },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Document.iwa": iwa } });
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+
+    const txt = doc.scenes[0].items.find((i) => i.kind === "text");
+    assert.ok(txt);
+    assert.equal(txt.shrinkToFit, true);
+    assert.deepEqual(txt.columns, { mode: "equal", count: 2, gap: 20 });
+
+    const runs = txt.paragraphs[0].runs;
+    assert.equal(runs[0].text, "赤文字");
+    assert.equal(runs[0].color, "rgba(255, 0, 0, 1)");
+    assert.ok(runs[0].textShadow);
+    assert.ok(runs[0].textStroke);
+    assert.equal(runs[1].text, "既定カラーへ戻る");
+    assert.equal(runs[1].color, "#000000");
+    assert.equal(runs[1].textShadow, null);
+    assert.equal(runs[1].textStroke, null);
+
+    const shp = doc.scenes[0].items.find((i) => i.id === "11");
+    assert.ok(shp);
+    assert.equal(shp.shapeStyle.headLineEnd?.identifier, "arrow");
+    assert.equal(shp.shapeStyle.tailLineEnd, null);
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc, { keyBytes });
+    assert.equal(res.ok, true);
+    const r0 = ops.find((o) => o.type === "fillText" && o.text === "赤文字");
+    const r1 = ops.find((o) => o.type === "fillText" && o.text === "既定カラーへ戻る");
+    assert.equal(r0.fillStyle, "rgba(255, 0, 0, 1)");
+    assert.equal(r0.shadowBlur, 5);
+    assert.equal(r1.fillStyle, "#000000");
+    assert.equal(r1.shadowBlur, 0);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("Wire E2E: 表セルの3値罫線クリア・無枠抑止・TableStyle(6003) 親継承・回転表Tm・Chart5010背景/カテゴリラベルを検証する", async () => {
+  const rt = await loadRealIworkRuntime();
+  const originalParser = globalThis.ManabaExtIworkParser;
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.ManabaExtIworkParser = rt.parser;
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const row0 = encodeTstTileRowCells([{ kind: "string", stringId: 1 }]);
+    const row1 = encodeTstTileRowCells([{ kind: "string", stringId: 2 }]);
+    const chartBin = encodeChartDrawableBinary(rt, {
+      chartType: 1,
+      categories: ["春", "夏"],
+      series: [{ name: "売上", values: [20, 80] }],
+      chartExtra: {
+        chartStyle: ref(70),
+        chartNonStyle: ref(71),
+        legendStyle: ref(72),
+        categoryAxisNonstyles: [ref(73)],
+      },
+      drawableData: {
+        super: {
+          geometry: { position: { x: 500, y: 120 }, size: { width: 400, height: 240 }, angle: 30 },
+        },
+      },
+    });
+
+    const iwa = buildIwaBytes(rt, [
+      { id: 1, messages: [{ type: 2, data: { slideTree: { slides: [ref(2)] } } }] },
+      { id: 2, messages: [{ type: 4, data: { slide: ref(3) } }] },
+      { id: 3, messages: [{ type: 5, data: { drawablesZOrder: [ref(30), ref(80)] } }] },
+      {
+        id: 30,
+        messages: [{
+          type: 6000,
+          data: {
+            super: {
+              geometry: {
+                position: { x: 80, y: 100 },
+                size: { width: 220, height: 120 },
+                angle: 45,
+              },
+            },
+            tableModel: ref(31),
+          },
+        }],
+      },
+      {
+        id: 31,
+        messages: [{
+          type: 6001,
+          data: {
+            numberOfRows: 2,
+            numberOfColumns: 1,
+            tableStyle: ref(51),
+            bodyCellStyle: ref(60),
+            baseDataStore: {
+              stringTable: ref(32),
+              tiles: { tileSize: 256, tiles: [{ tileid: 0, tile: ref(33) }] },
+              rowHeaders: { buckets: [ref(34)] },
+            },
+          },
+        }],
+      },
+      {
+        id: 32,
+        messages: [{
+          type: 6005,
+          data: {
+            listType: 1,
+            nextListID: 3,
+            entries: [
+              { key: 1, refcount: 1, string: "上セル" },
+              { key: 2, refcount: 1, string: "無枠セル" },
+            ],
+          },
+        }],
+      },
+      {
+        id: 33,
+        messages: [{
+          type: 6002,
+          data: {
+            rowInfos: [
+              {
+                tileRowIndex: 0,
+                cellCount: 1,
+                storageVersion: 5,
+                cellStorageBuffer: row0.cellStorageBuffer,
+                cellOffsets: row0.cellOffsets,
+              },
+              {
+                tileRowIndex: 1,
+                cellCount: 1,
+                storageVersion: 5,
+                cellStorageBuffer: row1.cellStorageBuffer,
+                cellOffsets: row1.cellOffsets,
+              },
+            ],
+          },
+        }],
+      },
+      {
+        id: 34,
+        messages: [{
+          type: 6006,
+          data: { headers: [{ index: 1, size: 60, cellStyle: ref(61) }] },
+        }],
+      },
+      // 親 TableStyle (bandedRows=false) → 子 TableStyle が継承
+      {
+        id: 50,
+        messages: [{
+          type: 6003,
+          data: {
+            tableProperties: {
+              bandedRows: false,
+              bandedFill: { color: { r: 0.9, g: 0.9, b: 0.9, a: 1 } },
+            },
+          },
+        }],
+      },
+      {
+        id: 51,
+        messages: [{
+          type: 6003,
+          data: { super: { parent: ref(50) }, tableProperties: {} },
+        }],
+      },
+      // 親 CellStyle: 4辺すべて赤罫線
+      {
+        id: 60,
+        messages: [{
+          type: 6004,
+          data: {
+            cellProperties: {
+              topStroke: { color: { r: 1, g: 0, b: 0, a: 1 }, width: 2, pattern: { type: 1 } },
+              rightStroke: { color: { r: 1, g: 0, b: 0, a: 1 }, width: 2, pattern: { type: 1 } },
+              bottomStroke: { color: { r: 1, g: 0, b: 0, a: 1 }, width: 2, pattern: { type: 1 } },
+              leftStroke: { color: { r: 1, g: 0, b: 0, a: 1 }, width: 2, pattern: { type: 1 } },
+            },
+          },
+        }],
+      },
+      // 子 CellStyle (行1): 4辺とも TSDEmptyPattern で親罫線をクリア & cellFill: {} (明示透過) & textWrap=false & padding
+      {
+        id: 61,
+        messages: [{
+          type: 6004,
+          data: {
+            super: { parent: ref(60) },
+            cellProperties: {
+              cellFill: {},
+              textWrap: false,
+              padding: { left: 14, top: 10, right: 14, bottom: 10 },
+              topStroke: { pattern: { type: 2 } },
+              rightStroke: { pattern: { type: 2 } },
+              bottomStroke: { pattern: { type: 2 } },
+              leftStroke: { pattern: { type: 2 } },
+            },
+          },
+        }],
+      },
+      // 5010 / 5014 / 5013 / 5016 (Chart)
+      {
+        id: 70,
+        messages: [{
+          type: 5010,
+          data: {
+            tschchartinfodefaultbackgroundfill: { color: { r: 0.96, g: 0.98, b: 1, a: 1 } },
+            tschchartinfodefaultshowborder: true,
+            tschchartinfodefaultborderstroke: {
+              color: { r: 0.2, g: 0.3, b: 0.4, a: 1 },
+              width: 3,
+              pattern: { type: 1 },
+            },
+            tschchartinfodefaulttitlecolor: { r: 0.8, g: 0.1, b: 0.1, a: 1 },
+          },
+        }],
+      },
+      {
+        id: 71,
+        messages: [{
+          type: 5014,
+          data: {
+            tschchartinfodefaulttitle: "季節売上",
+            tschchartinfodefaultshowtitle: true,
+            tschchartinfodefaultshowlegend: true,
+          },
+        }],
+      },
+      {
+        id: 72,
+        messages: [{
+          type: 5013,
+          data: {
+            tschlegendmodeldefaultfill: { color: { r: 1, g: 1, b: 0.9, a: 1 } },
+            tschlegendmodeldefaultstroke: {
+              color: { r: 0, g: 0, b: 0, a: 1 },
+              width: 1,
+              pattern: { type: 1 },
+            },
+          },
+        }],
+      },
+      {
+        id: 73,
+        messages: [{
+          type: 5016,
+          data: { tschchartaxiscategoryshowlabels: false },
+        }],
+      },
+      { id: 80, messages: [{ type: 5021, binary: chartBin }] },
+    ]);
+
+    const keyBytes = await buildKeyContainer(rt, { iwaFiles: { "Document.iwa": iwa } });
+    const doc = await RichKeynoteExtractor.extractDocument(keyBytes);
+
+    const tbl = doc.scenes[0].items.find((i) => i.kind === "table");
+    assert.ok(tbl);
+    assert.equal(tbl.alternatingRows, false);
+    assert.equal(tbl.angle, 45);
+    assert.deepEqual(Object.keys(tbl.cellStyles[0][0].borders), ["top", "right", "bottom", "left"]);
+    assert.deepEqual(tbl.cellStyles[1][0].borders, {});
+    assert.equal(tbl.cellStyles[1][0].transparentFill, true);
+    assert.equal(tbl.cellStyles[1][0].textWrap, false);
+    assert.deepEqual(tbl.cellStyles[1][0].padding, { left: 14, top: 10, right: 14, bottom: 10 });
+
+    const cht = doc.scenes[0].items.find((i) => i.kind === "chart");
+    assert.ok(cht);
+    assert.equal(cht.angle, 30);
+    assert.equal(cht.chart.showCategoryAxisLabels, false);
+    assert.equal(cht.chart.titleColor, "rgba(204, 26, 26, 1)");
+    assert.equal(cht.chart.backgroundFill.fillColor, "rgba(245, 250, 255, 1)");
+    assert.equal(cht.chart.legendFill.fillColor, "rgba(255, 255, 229, 1)");
+
+    const pdfRes = await Key2Pdf.renderKeyToPdf(keyBytes);
+    assert.equal(pdfRes.ok, true);
+    verifyPdfStructure(pdfRes.pdfBytes);
+    const pdfLatin1 = new TextDecoder("latin1").decode(pdfRes.pdfBytes);
+    // 回転テーブル (45度) テキスト層 Tm: cos45=0.71, sin45=0.71
+    assert.equal(/0\.71 0\.71 -0\.71 0\.71 [\d.-]+ [\d.-]+ Tm/.test(pdfLatin1), true);
+    // showCategoryAxisLabels: false により "春"/"夏" は描画されない
+    assert.equal(ops.some((o) => o.type === "fillText" && o.text === "春"), false);
+    // タイトル色・チャート背景・凡例背景が描画される
+    const titleOp = ops.find((o) => o.type === "fillText" && o.text === "季節売上");
+    assert.equal(titleOp.fillStyle, "rgba(204, 26, 26, 1)");
+    assert.ok(ops.some((o) => o.type === "fillRect" && o.fillStyle === "rgba(245, 250, 255, 1)"));
+    assert.ok(ops.some((o) => o.type === "fillRect" && o.fillStyle === "rgba(255, 255, 229, 1)"));
+    // 回転チャート (30度) の rotate
+    assert.ok(
+      ops.some((o) => o.type === "rotate" && Math.abs(o.rad - (-30 * Math.PI) / 180) < 1e-9),
     );
   } finally {
     globalThis.ManabaExtIworkParser = originalParser;

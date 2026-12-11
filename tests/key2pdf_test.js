@@ -92,6 +92,11 @@ function createSpyCanvasClass() {
         fillStyle: "#000000",
         strokeStyle: "#000000",
         lineWidth: 1,
+        lineCap: "butt",
+        lineJoin: "miter",
+        miterLimit: 10,
+        shadowColor: "transparent",
+        shadowBlur: 0,
         font: "16px sans-serif",
         textAlign: "left",
         textBaseline: "top",
@@ -161,6 +166,9 @@ function createSpyCanvasClass() {
         rect(x, y, w, h) {
           ops.push({ type: "rect", x, y, w, h });
         },
+        arc(x, y, r, s, e) {
+          ops.push({ type: "arc", x, y, r, s, e });
+        },
         clip() {
           ops.push({ type: "clip" });
         },
@@ -172,6 +180,11 @@ function createSpyCanvasClass() {
             type: "stroke",
             strokeStyle: ctx.strokeStyle,
             lineWidth: ctx.lineWidth,
+            lineCap: ctx.lineCap,
+            lineJoin: ctx.lineJoin,
+            miterLimit: ctx.miterLimit,
+            shadowColor: ctx.shadowColor,
+            shadowBlur: ctx.shadowBlur,
             globalAlpha: ctx.globalAlpha,
           });
         },
@@ -194,11 +207,25 @@ function createSpyCanvasClass() {
             w,
             h,
             strokeStyle: ctx.strokeStyle,
+            lineWidth: ctx.lineWidth,
+            lineCap: ctx.lineCap,
+            lineJoin: ctx.lineJoin,
+            shadowColor: ctx.shadowColor,
+            shadowBlur: ctx.shadowBlur,
             globalAlpha: ctx.globalAlpha,
           });
         },
         drawImage(_img, x, y, w, h) {
-          ops.push({ type: "drawImage", x, y, w, h, globalAlpha: ctx.globalAlpha });
+          ops.push({
+            type: "drawImage",
+            x,
+            y,
+            w,
+            h,
+            shadowColor: ctx.shadowColor,
+            shadowBlur: ctx.shadowBlur,
+            globalAlpha: ctx.globalAlpha,
+          });
         },
         fillText(text, x, y) {
           ops.push({
@@ -209,6 +236,8 @@ function createSpyCanvasClass() {
             textBaseline: ctx.textBaseline,
             fillStyle: ctx.fillStyle,
             font: ctx.font,
+            shadowColor: ctx.shadowColor,
+            shadowBlur: ctx.shadowBlur,
             globalAlpha: ctx.globalAlpha,
           });
         },
@@ -5554,5 +5583,503 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: GroupArchive(3008) の style o
   } finally {
     globalThis.ManabaExtIworkParser = originalParser;
     globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 表セルのTSDEmptyPattern無枠抑止・透明塗り・カスタムpadding・textWrap:false・セルクリップ・回転表Tmを検証する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1280,
+        height: 720,
+        items: [{
+          id: "tbl-fidelity",
+          kind: "table",
+          zIndex: 0,
+          x: 100,
+          y: 120,
+          angle: 45,
+          width: 240,
+          height: 120,
+          rows: [["無枠透明", "既定枠セル"], ["あいうえおかきくけこさしすせそ", "セル4"]],
+          columnWidths: [120, 120],
+          rowHeights: [60, 60],
+          headerRows: 0,
+          headerColumns: 0,
+          alternatingRows: false,
+          merges: [],
+          fontSize: 16,
+          cellStyles: [
+            [
+              // 明示無枠 (borders: {}) かつ明示透過 (transparentFill: true)
+              {
+                borders: {},
+                transparentFill: true,
+                padding: { left: 20, right: 20, top: 4, bottom: 4 },
+              },
+              // borders: null (未設定) → 既定 strokeRect にフォールバック
+              { borders: null, fillColor: "rgba(240, 248, 255, 1)" },
+            ],
+            [
+              // textWrap: false → 長文でも 1 行で描画され、セル (100, 180, 120, 60) でクリップされる
+              { borders: {}, textWrap: false },
+              { borders: {} },
+            ],
+          ],
+        }],
+      }],
+    };
+    const pdfRes = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(pdfRes.ok, true);
+    const pdfLatin1 = new TextDecoder("latin1").decode(pdfRes.pdfBytes);
+
+    // 回転角 45 度の Canvas 回転および PDF 回転 Tm
+    assert.ok(
+      ops.some((o) => o.type === "rotate" && Math.abs(o.rad - (-45 * Math.PI) / 180) < 1e-9),
+    );
+    assert.equal(/0\.71 0\.71 -0\.71 0\.71 [\d.-]+ [\d.-]+ Tm/.test(pdfLatin1), true);
+
+    // セル (0,0) は transparentFill: true のため白背景 fillRect が出ず、セル (0,1)/(1,0)/(1,1) の3回のみ
+    const cellFills = ops.filter((o) => o.type === "fillRect" && o.w === 120 && o.h === 60);
+    assert.equal(cellFills.length, 3);
+    assert.ok(!cellFills.some((o) => o.x === 100 && o.y === 120));
+
+    // セル (0,0), (1,0), (1,1) は borders: {} のため strokeRect が出ず、borders: null の (0,1) のみ strokeRect 1回
+    const cellStrokeRects = ops.filter((o) => o.type === "strokeRect");
+    assert.equal(cellStrokeRects.length, 1);
+    assert.equal(cellStrokeRects[0].x, 220);
+    assert.equal(cellStrokeRects[0].y, 120);
+    assert.equal(ops.filter((o) => o.type === "stroke").length, 0);
+
+    // textWrap: false の長文は 1 行の fillText として出力される (SpyCanvas では 1 文字 10px で幅150px > 104px だが折り返されない)
+    const longOp = ops.find((o) =>
+      o.type === "fillText" && o.text === "あいうえおかきくけこさしすせそ"
+    );
+    assert.ok(longOp);
+
+    // 各セルテキスト描画前にセル矩形 (w=120, h=60) への rect + clip が発行される
+    const clipRectOps = ops.filter((o) => o.type === "rect" && o.w === 120 && o.h === 60);
+    assert.equal(clipRectOps.length, 4);
+    assert.ok(ops.filter((o) => o.type === "clip").length >= 4);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 多段組(ColumnStyle)とshrinkToFit併用時は段割り当て後にオーバーフロー判定する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    // 2段組 (各段幅 = (300 - 20)/2 = 140) かつ高さ 60 (padding 0 -> contentH=60)
+    // 2行のテキスト (各行 height ~ 24px -> 1段あたり1行ずつ収まるので 2段組では縮小不要、1段扱いなら 48px だが 3行だと 1段目72px>60px)
+    // ここでは 3行分 (各行 24px: 1段だけなら合計 72px > contentH=60 で縮小されるが、2段組に流せば 段1=48px / 段2=24px <= 60 で収まる) を検証!
+    const mkLines = (n) =>
+      Array.from({ length: n }, (_, i) => ({
+        align: "left",
+        lineHeight: 1.0,
+        spaceBefore: 0,
+        spaceAfter: 0,
+        fontSize: 20,
+        runs: [{ text: `L${i + 1}`, fontSize: 20, color: "#000000" }],
+      }));
+
+    const doc = {
+      scenes: [{
+        width: 1280,
+        height: 720,
+        items: [
+          {
+            id: "col-fit-ok",
+            kind: "text",
+            zIndex: 0,
+            x: 50,
+            y: 50,
+            resolvedX: 50,
+            resolvedY: 50,
+            width: 300,
+            height: 60,
+            geomWidth: 300,
+            geomHeight: 60,
+            hasExplicitBox: true,
+            padding: { top: 0, right: 0, bottom: 0, left: 0 },
+            shrinkToFit: true,
+            columns: { mode: "equal", count: 2, gap: 20 },
+            paragraphs: mkLines(3),
+          },
+          {
+            id: "col-fit-shrink",
+            kind: "text",
+            zIndex: 1,
+            x: 50,
+            y: 200,
+            resolvedX: 50,
+            resolvedY: 200,
+            width: 300,
+            height: 45,
+            geomWidth: 300,
+            geomHeight: 45,
+            hasExplicitBox: true,
+            padding: { top: 0, right: 0, bottom: 0, left: 0 },
+            shrinkToFit: true,
+            columns: { mode: "equal", count: 2, gap: 20 },
+            // 6行 = 2段でも 3行/段 > 45px となるため縮小が発動すべき
+            paragraphs: mkLines(6).map((p, i) => ({
+              ...p,
+              runs: [{ text: `S${i + 1}`, fontSize: 20, color: "#000000" }],
+            })),
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const l1 = ops.find((o) => o.type === "fillText" && o.text === "L1");
+    const l3 = ops.find((o) => o.type === "fillText" && o.text === "L3");
+    assert.ok(l1 && l3);
+    // 2段組で収まるため fontSize=20px のまま縮小されないこと
+    assert.ok(l1.font.includes("20px"), `expected unshrunk 20px, got ${l1.font}`);
+    // L3 は 2段目 (x >= 50 + 140 + 20 = 210) に配置されること
+    assert.ok(l3.x >= 200, `expected L3 in 2nd column, got x=${l3.x}`);
+
+    // 全段で溢れる S1..S6 は 20px 未満へ縮小されること
+    const s1 = ops.find((o) => o.type === "fillText" && o.text === "S1");
+    assert.ok(s1);
+    const fsMatch = s1.font.match(/(\d+(?:\.\d+)?)px/);
+    assert.ok(fsMatch && Number(fsMatch[1]) < 20, `expected shrunk <20px, got ${s1.font}`);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: stackedBar(valueAxisMin>0)・legendFrame実座標・カテゴリ軸ラベル・5010背景枠線タイトル色・pieStartAngle・グラフ回転を描画する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1280,
+        height: 720,
+        items: [
+          {
+            id: "stacked",
+            kind: "chart",
+            zIndex: 0,
+            x: 100,
+            y: 100,
+            angle: 30,
+            width: 400,
+            height: 200,
+            chart: {
+              type: "stackedBar",
+              categories: ["CatA"],
+              series: [
+                { name: "S1", values: [30], color: "rgba(255, 0, 0, 1)" },
+                { name: "S2", values: [30], color: "rgba(0, 0, 255, 1)" },
+              ],
+              valueAxisMin: 20,
+              valueAxisMax: 100,
+              showValueAxis: true,
+              showValueMajorGridlines: true,
+              showCategoryAxis: true,
+              showCategoryAxisLabels: true,
+              title: "積上チャート",
+              showTitle: true,
+              titleColor: "rgba(120, 20, 30, 1)",
+              backgroundFill: { fillColor: "rgba(250, 250, 240, 1)" },
+              borderStroke: { color: "rgba(10, 20, 30, 1)", width: 2 },
+              showLegend: true,
+              legendFrame: { x: 15, y: 18, width: 110, height: 48 },
+              legendFill: { fillColor: "rgba(240, 240, 255, 1)" },
+              legendStroke: { color: "rgba(50, 50, 100, 1)", width: 1 },
+            },
+          },
+          {
+            id: "pie-start",
+            kind: "chart",
+            zIndex: 1,
+            x: 600,
+            y: 100,
+            width: 200,
+            height: 200,
+            chart: {
+              type: "pie",
+              categories: ["X", "Y"],
+              series: [{ name: "Share", values: [50, 50] }],
+              pieStartAngle: 90,
+              showLegend: false,
+            },
+          },
+        ],
+      }],
+    };
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    // stackedBar + valueAxisMin=20, valueAxisMax=100, height=200 (y:100..300):
+    // S1(30): y=275..300 (h=25), S2(30->cum=60): y=200..275 (h=75)
+    const s1Rect = ops.find((o) =>
+      o.type === "fillRect" && o.fillStyle === "rgba(255, 0, 0, 1)" && o.w > 10
+    );
+    const s2Rect = ops.find((o) =>
+      o.type === "fillRect" && o.fillStyle === "rgba(0, 0, 255, 1)" && o.w > 10
+    );
+    assert.ok(s1Rect && s2Rect);
+    assert.ok(Math.abs(s1Rect.y - 275) < 1e-6 && Math.abs(s1Rect.h - 25) < 1e-6);
+    assert.ok(Math.abs(s2Rect.y - 200) < 1e-6 && Math.abs(s2Rect.h - 75) < 1e-6);
+
+    // legendFrame 実座標: obj.x + 15 = 115, obj.y + 18 = 118, w = 110
+    assert.ok(
+      ops.some((o) => o.type === "fillRect" && o.x === 115 && o.y === 118 && o.w === 110),
+    );
+    // カテゴリ軸ラベル "CatA"
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "CatA"));
+    // 5010 背景・枠線・タイトル色
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.fillStyle === "rgba(250, 250, 240, 1)" && o.w === 400 &&
+        o.h === 200
+      ),
+    );
+    assert.ok(
+      ops.some((o) =>
+        o.type === "strokeRect" && o.strokeStyle === "rgba(10, 20, 30, 1)" && o.lineWidth === 2
+      ),
+    );
+    const tOp = ops.find((o) => o.type === "fillText" && o.text === "積上チャート");
+    assert.equal(tOp.fillStyle, "rgba(120, 20, 30, 1)");
+    // 回転チャート (30度)
+    assert.ok(
+      ops.some((o) => o.type === "rotate" && Math.abs(o.rad - (-30 * Math.PI) / 180) < 1e-9),
+    );
+    // pieStartAngle=90 → startAngle = -π
+    const pieArc = ops.find((o) => o.type === "arc");
+    assert.ok(pieArc);
+    assert.ok(Math.abs(pieArc.s - -Math.PI) < 1e-9);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 接続線のoutsetFrom/outsetToクリップ余白とshadow・strokeCap・strokeJoinを反映する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1280,
+        height: 720,
+        items: [{
+          id: "conn-outset",
+          kind: "connection",
+          zIndex: 0,
+          x: 100,
+          y: 100,
+          width: 300,
+          height: 0,
+          fromBounds: { x: 60, y: 70, width: 80, height: 60 }, // right edge = 140
+          toBounds: { x: 360, y: 70, width: 80, height: 60 }, // left edge = 360
+          pathInfo: {
+            isConnection: true,
+            outsetFrom: 20,
+            outsetTo: 20,
+            elements: [
+              { type: 1, points: [{ x: 0, y: 0 }] },
+              { type: 2, points: [{ x: 300, y: 0 }] },
+            ],
+            naturalWidth: 300,
+            naturalHeight: 0,
+          },
+          shapeStyle: {
+            strokeColor: "rgba(0, 100, 200, 1)",
+            strokeWidth: 4,
+            strokeCap: "round",
+            strokeJoin: "bevel",
+            shadow: { color: "rgba(0, 0, 0, 0.5)", angle: 315, offset: 4, radius: 6 },
+          },
+        }],
+      }],
+    };
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const firstMove = ops.find((o) => o.type === "moveTo");
+    const lastLine = [...ops].reverse().find((o) => o.type === "lineTo");
+    assert.ok(firstMove && lastLine);
+    // fromBounds right=140 + outsetFrom=20 => 始点は >= 160
+    assert.ok(firstMove.x >= 160, `expected clipped start >= 160, got ${firstMove.x}`);
+    // toBounds left=360 - outsetTo=20 => 終点は <= 340
+    assert.ok(lastLine.x <= 340, `expected clipped end <= 340, got ${lastLine.x}`);
+
+    const strokeOp = ops.find((o) => o.type === "stroke");
+    assert.ok(strokeOp);
+    assert.equal(strokeOp.lineCap, "round");
+    assert.equal(strokeOp.lineJoin, "bevel");
+    assert.equal(strokeOp.shadowBlur, 6);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("RichKeynoteExtractor: CharacterStyleの*Nullと親CellStyle罫線のTSDEmptyPatternクリアを3値解決する", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: { size: { width: 1280, height: 720 }, slideTree: { slides: [{ identifier: "n1" }] } },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{
+        info: { type: 5 },
+        data: { drawablesZOrder: [{ identifier: "txt1" }, { identifier: "tbl1" }] },
+      }],
+    }],
+    ["txt1", {
+      messages: [{
+        info: { type: 2011 },
+        data: {
+          super: {
+            super: { geometry: { position: { x: 20, y: 20 }, size: { width: 300, height: 60 } } },
+          },
+          ownedStorage: { identifier: "st1" },
+          isTextBox: true,
+        },
+      }],
+    }],
+    ["st1", {
+      messages: [{
+        info: { type: 2001 },
+        data: {
+          text: ["あいう"],
+          tableParaStyle: { entries: [{ characterIndex: 0, object: { identifier: "p1" } }] },
+          tableCharStyle: { entries: [{ characterIndex: 1, object: { identifier: "c1" } }] },
+        },
+      }],
+    }],
+    ["p1", {
+      messages: [{
+        info: { type: 2022 },
+        data: {
+          charProperties: {
+            fontName: "Georgia",
+            fontColor: { r: 0, g: 0.5, b: 1, a: 1 },
+            backgroundColor: { r: 1, g: 1, b: 0, a: 1 },
+            underline: 1,
+            underlineWidth: 3,
+          },
+        },
+      }],
+    }],
+    ["c1", {
+      messages: [{
+        info: { type: 2021 },
+        data: {
+          charProperties: {
+            fontNameNull: true,
+            fontColorNull: true,
+            backgroundColorNull: true,
+          },
+        },
+      }],
+    }],
+    ["tbl1", {
+      messages: [{
+        info: { type: 6000 },
+        data: {
+          super: { geometry: { position: { x: 20, y: 120 }, size: { width: 200, height: 60 } } },
+          tableModel: { identifier: "tm1" },
+        },
+      }],
+    }],
+    ["tm1", {
+      messages: [{
+        info: { type: 6001 },
+        data: {
+          numberOfRows: 1,
+          numberOfColumns: 1,
+          bodyCellStyle: { identifier: "csParent" },
+          baseDataStore: {
+            rowHeaders: { buckets: [{ identifier: "rb1" }] },
+          },
+        },
+      }],
+    }],
+    ["rb1", {
+      messages: [{
+        info: { type: 6006 },
+        data: { headers: [{ index: 0, size: 60, cellStyle: { identifier: "csRow" } }] },
+      }],
+    }],
+    ["csParent", {
+      messages: [{
+        info: { type: 6004 },
+        data: {
+          cellProperties: {
+            topStroke: { color: { r: 1, g: 0, b: 0, a: 1 }, width: 2, pattern: { type: 1 } },
+            bottomStroke: { color: { r: 0, g: 0, b: 1, a: 1 }, width: 2, pattern: { type: 1 } },
+          },
+        },
+      }],
+    }],
+    ["csRow", {
+      messages: [{
+        info: { type: 6004 },
+        data: {
+          cellProperties: {
+            topStroke: { pattern: { type: 2 } }, // TSDEmptyPattern で親 topStroke をクリア
+          },
+        },
+      }],
+    }],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => undefined,
+          readZipBytes: () => Promise.resolve(new Uint8Array()),
+          detectMime: () => "image/png",
+          parseChart: () => undefined,
+          parseTableRows: () => [["A"]],
+        },
+      });
+    },
+  };
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
+    const txt = doc.scenes[0].items.find((i) => i.kind === "text");
+    assert.equal(txt.paragraphs[0].runs[0].fontName, "Georgia");
+    assert.equal(txt.paragraphs[0].runs[0].color, "rgba(0, 128, 255, 1)");
+    assert.equal(txt.paragraphs[0].runs[0].underlineWidth, 3);
+    assert.equal(txt.paragraphs[0].runs[1].fontName, undefined);
+    assert.equal(txt.paragraphs[0].runs[1].color, "#000000");
+    assert.equal(txt.paragraphs[0].runs[1].backgroundColor, null);
+
+    const tbl = doc.scenes[0].items.find((i) => i.kind === "table");
+    assert.deepEqual(Object.keys(tbl.cellStyles[0][0].borders), ["bottom"]);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
   }
 });
