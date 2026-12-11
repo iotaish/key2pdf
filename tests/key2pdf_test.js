@@ -4592,3 +4592,282 @@ Deno.test("CanvasRenderer: 上部1行見出しのフォントサイズを自動�
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("CanvasRenderer: 2次ベジェ(type 3)接続線は直線ショートカットされず曲線サンプリングされて描画される", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [{
+          id: "conn-quad",
+          kind: "connection",
+          zIndex: 0,
+          x: 100,
+          y: 100,
+          width: 400,
+          height: 200,
+          pathInfo: {
+            isConnection: true,
+            naturalWidth: 400,
+            naturalHeight: 200,
+            elements: [
+              { type: 1, points: [{ x: 0, y: 100 }] },
+              // quadCurveTo: 制御点 (200,-100) -> 終点 (400,100)。弧の頂点は弦 y=200 から 100px 上の (300,100)
+              { type: 3, points: [{ x: 200, y: -100 }, { x: 400, y: 100 }] },
+            ],
+          },
+          shapeStyle: { strokeWidth: 3, strokeColor: "rgba(0,0,0,1)" },
+        }],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const move = ops.find((o) => o.type === "moveTo");
+    assert.ok(move && Math.abs(move.x - 100) < 1e-9 && Math.abs(move.y - 200) < 1e-9);
+    // 曲線が 1 セグメント 40 分割のポリラインとして描画されること (type 3 の描画スキップ/直線化を防止)
+    const lineTos = ops.filter((o) => o.type === "lineTo");
+    assert.ok(lineTos.length >= 40, `lineTo count = ${lineTos.length}`);
+    // 弦 (始点 (100,200) -> 終点 (500,200) の直線 y=200) から大きく離れる評価点があること
+    const maxDev = Math.max(...lineTos.map((o) => Math.abs(o.y - 200)));
+    assert.ok(maxDev > 50, `max deviation from chord = ${maxDev}`);
+    const last = lineTos[lineTos.length - 1];
+    assert.ok(Math.abs(last.x - 500) < 1e-6 && Math.abs(last.y - 200) < 1e-6);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+function connectionStrokePoints(ops) {
+  return [ops.find((o) => o.type === "moveTo"), ...ops.filter((o) => o.type === "lineTo")]
+    .filter(Boolean);
+}
+
+Deno.test("CanvasRenderer: 3次ベジェ(type 4)接続線はfrom/to図形移動時に端点だけでなく制御点も追従再計算される", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  const buildDoc = (withBounds) => ({
+    scenes: [{
+      width: 1920,
+      height: 1080,
+      items: [{
+        id: "conn-cubic",
+        kind: "connection",
+        zIndex: 0,
+        x: 0,
+        y: 0,
+        width: 400,
+        height: 300,
+        // 移動後: from 中心 (550,450), to 中心 (950,850) (旧端点は (0,150) と (400,150))
+        ...(withBounds
+          ? {
+            fromBounds: { x: 500, y: 400, width: 100, height: 100 },
+            toBounds: { x: 900, y: 800, width: 100, height: 100 },
+          }
+          : {}),
+        pathInfo: {
+          isConnection: true,
+          naturalWidth: 400,
+          naturalHeight: 300,
+          elements: [
+            { type: 1, points: [{ x: 0, y: 150 }] },
+            // curveTo: 制御点 (100,-50),(300,350) -> 終点 (400,150)
+            { type: 4, points: [{ x: 100, y: -50 }, { x: 300, y: 350 }, { x: 400, y: 150 }] },
+          ],
+        },
+        shapeStyle: { strokeWidth: 3, strokeColor: "rgba(0,0,0,1)" },
+      }],
+    }],
+  });
+
+  try {
+    // 移動なし: 旧パスのまま x <= 400 で描画される
+    let res = await CanvasRenderer.renderDocumentToPdf(buildDoc(false));
+    assert.equal(res.ok, true);
+    const before = connectionStrokePoints(ops);
+    assert.ok(before.length >= 40, `before=${before.length}`);
+    const maxXBefore = Math.max(...before.map((p) => p.x));
+    assert.ok(maxXBefore <= 400.5, `maxXBefore=${maxXBefore}`);
+
+    ops.length = 0;
+    // 移動あり: 端点がボックス中心へスナップし制御点も追従する
+    res = await CanvasRenderer.renderDocumentToPdf(buildDoc(true));
+    assert.equal(res.ok, true);
+    const after = connectionStrokePoints(ops);
+    assert.ok(after.length >= 20, `after=${after.length}`);
+    const maxXAfter = Math.max(...after.map((p) => p.x));
+    // 制御点まで追従して曲線が to 側 (x≈950) へ伸びること (境界クリップのみでは maxX は 400 に留まる)
+    assert.ok(maxXAfter > 800, `maxXAfter=${maxXAfter}`);
+    assert.ok(maxXAfter - maxXBefore > 300, `delta=${maxXAfter - maxXBefore}`);
+    // 始点側も from 側 (x>500) から描画が始まること (旧始点 x=0 からは始まらない)
+    assert.ok(after[0].x > 500, `first=${after[0].x},${after[0].y}`);
+    // 終点側は to ボックス手前 (x>800) まで描画されること
+    const last = after[after.length - 1];
+    assert.ok(last.x > 800, `last=${last.x},${last.y}`);
+    // 追従後も曲線の膨らみが維持されていること (直線化されていないこと)
+    const chordLen = Math.hypot(last.x - after[0].x, last.y - after[0].y);
+    const ux = (last.x - after[0].x) / chordLen;
+    const uy = (last.y - after[0].y) / chordLen;
+    const maxDev = Math.max(
+      ...after.map((p) => Math.abs((p.x - after[0].x) * -uy + (p.y - after[0].y) * ux)),
+    );
+    assert.ok(maxDev > 20, `maxDev=${maxDev}`);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 多点(直交)接続線もfrom/to図形移動時に中間点を含めて追従再計算される", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  const buildDoc = (withBounds) => ({
+    scenes: [{
+      width: 1920,
+      height: 1080,
+      items: [{
+        id: "conn-multi",
+        kind: "connection",
+        zIndex: 0,
+        x: 0,
+        y: 0,
+        width: 400,
+        height: 300,
+        ...(withBounds
+          ? {
+            fromBounds: { x: 500, y: 400, width: 100, height: 100 },
+            toBounds: { x: 900, y: 800, width: 100, height: 100 },
+          }
+          : {}),
+        pathInfo: {
+          isConnection: true,
+          naturalWidth: 400,
+          naturalHeight: 300,
+          elements: [
+            { type: 1, points: [{ x: 0, y: 0 }] },
+            { type: 2, points: [{ x: 133, y: 0 }] },
+            { type: 2, points: [{ x: 266, y: 150 }] },
+            { type: 2, points: [{ x: 400, y: 300 }] },
+          ],
+        },
+        shapeStyle: { strokeWidth: 3, strokeColor: "rgba(0,0,0,1)" },
+      }],
+    }],
+  });
+
+  try {
+    let res = await CanvasRenderer.renderDocumentToPdf(buildDoc(false));
+    assert.equal(res.ok, true);
+    const before = connectionStrokePoints(ops);
+    const maxXBefore = Math.max(...before.map((p) => p.x));
+    assert.ok(maxXBefore <= 400.5, `maxXBefore=${maxXBefore}`);
+
+    ops.length = 0;
+    res = await CanvasRenderer.renderDocumentToPdf(buildDoc(true));
+    assert.equal(res.ok, true);
+    const after = connectionStrokePoints(ops);
+    const maxXAfter = Math.max(...after.map((p) => p.x));
+    // 中間点 (133,0),(266,150) も弦フレーム写像で追従し、x が旧パス最大 400 を大きく超えること
+    assert.ok(maxXAfter > 700, `maxXAfter=${maxXAfter}`);
+    // 始点側は from ボックスより右 (x>500) から描画されること
+    assert.ok(after[0].x > 500, `first=${after[0].x},${after[0].y}`);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("CanvasRenderer: 接続線の矢尻角度はベジェ終端の接線方向と一致する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [
+          {
+            // 3次ベジェのみ: 終端接線は 3*(p3-c2) = (300,300) なので角度 pi/4
+            id: "conn-cubic-arrow",
+            kind: "connection",
+            zIndex: 0,
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 100,
+            pathInfo: {
+              isConnection: true,
+              naturalWidth: 300,
+              naturalHeight: 100,
+              elements: [
+                { type: 1, points: [{ x: 0, y: 0 }] },
+                {
+                  type: 4,
+                  points: [{ x: 100, y: 100 }, { x: 200, y: -100 }, { x: 300, y: 0 }],
+                },
+              ],
+            },
+            shapeStyle: {
+              strokeWidth: 3,
+              strokeColor: "rgba(0,0,0,1)",
+              headLineEnd: { identifier: "simple arrow", isFilled: true },
+            },
+          },
+          {
+            // 曲線 + 終端直線セグメント (300,0)->(400,40): サンプリング評価点が共線するため
+            // 角度は直線方向 atan2(40,100) と一致すること
+            id: "conn-mixed-arrow",
+            kind: "connection",
+            zIndex: 1,
+            x: 0,
+            y: 200,
+            width: 400,
+            height: 100,
+            pathInfo: {
+              isConnection: true,
+              naturalWidth: 400,
+              naturalHeight: 100,
+              elements: [
+                { type: 1, points: [{ x: 0, y: 0 }] },
+                {
+                  type: 4,
+                  points: [{ x: 100, y: 100 }, { x: 200, y: -100 }, { x: 300, y: 0 }],
+                },
+                { type: 2, points: [{ x: 400, y: 40 }] },
+              ],
+            },
+            shapeStyle: {
+              strokeWidth: 3,
+              strokeColor: "rgba(0,0,0,1)",
+              headLineEnd: { identifier: "simple arrow", isFilled: true },
+            },
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    const rotates = ops.filter((o) => o.type === "rotate").map((o) => o.rad);
+    assert.equal(rotates.length, 2);
+    // 3次ベジェ終端の解析的接線角度 pi/4 に対し、密サンプリングした評価点による角度がほぼ一致すること
+    const cubicAngle = rotates.find((r) => Math.abs(r - Math.PI / 4) < 0.05);
+    assert.ok(Number.isFinite(cubicAngle), `rotates=${rotates}`);
+    // 終端が直線セグメントなら評価点が共線し角度は直線方向 atan2(40,100) と一致すること
+    const lineAngle = rotates.find((r) => Math.abs(r - Math.atan2(40, 100)) < 1e-9);
+    assert.ok(Number.isFinite(lineAngle), `rotates=${rotates}`);
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
