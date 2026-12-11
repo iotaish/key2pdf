@@ -1847,6 +1847,98 @@ Deno.test("CanvasRenderer: lineSpacing倍率<0.5とspaceBefore併用時にmaxFs*
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("CanvasRenderer: geomWidth===0の左寄せテキストはスライド右端(またはnaturalWidth大きい方)で折り返し右溢れを防ぐ", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        background: "rgba(255,255,255,1)",
+        items: [
+          {
+            id: "long-path-auto",
+            kind: "text",
+            zIndex: 0,
+            x: 70,
+            y: 200,
+            resolvedX: 70,
+            resolvedY: 200,
+            width: 1600,
+            height: 120,
+            geomWidth: 0,
+            geomHeight: 0,
+            hasExplicitBox: false,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.2,
+              fontSize: 48,
+              runs: [{
+                text: "/seg".repeat(55),
+                fontSize: 48,
+                fontName: "CourierNewPSMT",
+                color: "rgba(0,0,0,1)",
+              }],
+            }],
+          },
+          {
+            id: "wide-note-auto",
+            kind: "text",
+            zIndex: 1,
+            x: 900,
+            y: 500,
+            resolvedX: 900,
+            resolvedY: 500,
+            width: 1200,
+            height: 80,
+            geomWidth: 0,
+            geomHeight: 0,
+            hasExplicitBox: false,
+            align: "left",
+            verticalAlign: "top",
+            padding: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [{
+              align: "left",
+              lineHeight: 1.2,
+              fontSize: 40,
+              runs: [{
+                text: "seg ".repeat(26).trim(),
+                fontSize: 40,
+                fontName: "Helvetica",
+                color: "rgba(0,0,0,1)",
+              }],
+            }],
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+    const wrappedLines = ops.filter((o) =>
+      o.type === "fillText" && o.text.includes("/") && o.y < 400
+    );
+    assert.ok(
+      wrappedLines.length >= 2,
+      `expected slide-edge wrap into >=2 lines, got ${wrappedLines.length}`,
+    );
+    const noteLines = ops.filter((o) => o.type === "fillText" && o.y >= 480);
+    assert.equal(
+      noteLines.length,
+      1,
+      "rawW > (sceneW - boxLeft) の単一行テキストは不要に折り返さない",
+    );
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
 Deno.test("RichKeynoteExtractor & CanvasRenderer: 末尾改行の空段落を残し、中央揃えの自動高さボックスを半行ずらさない", async () => {
   const originalParser = globalThis.ManabaExtIworkParser;
   const originalOffscreen = globalThis.OffscreenCanvas;
