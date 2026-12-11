@@ -65,3 +65,55 @@ Deno.test("PdfBuilder: 各テキスト行を独立した BT..ET と幅0空白で
   assert.equal(latin1.includes("/Annots ["), true);
   assert.equal(latin1.includes("/Subtype /Link"), true);
 });
+
+Deno.test("PdfBuilder: 異なる文字幅の '/' を含むURLでも TJ 水平補正による分断を発生させない", () => {
+  const sampleUrl = "https://example.org/org/repo/HEAD/install.sh";
+  const page = {
+    jpegBytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+    pixelWidth: 1920,
+    pixelHeight: 1080,
+    pageWidthPt: 960,
+    pageHeightPt: 540,
+    sceneWidth: 1920,
+    sceneHeight: 1080,
+    textLines: [
+      {
+        x: 100,
+        y: 120,
+        // 先に出現する狭いプロポーショナル '/' (幅 277/1000 em)
+        runs: [{
+          fontSize: 20,
+          isMono: false,
+          chars: toChars("a/b", 10).map((c) => c.ch === "/" ? { ch: "/", width: 5.54 } : c),
+        }],
+      },
+      {
+        x: 100,
+        y: 220,
+        // 後に出現する広い等幅 '/' (幅 600/1000 em) を含む URL
+        runs: [{
+          fontSize: 20,
+          isMono: false,
+          chars: toChars(sampleUrl, 12),
+        }],
+      },
+    ],
+  };
+
+  const pdfBytes = PdfBuilder.buildFromJpegPages([page]);
+  verifyPdfStructure(pdfBytes);
+
+  const latin1 = new TextDecoder("latin1").decode(pdfBytes);
+  // 2 行目の TJ 内に大きな水平位置補正値 (>= 20) が挿入されていないこと
+  const tjLines = [...latin1.matchAll(/\[([^\]]+)\] TJ/g)].map((m) => m[1]);
+  const urlTj = tjLines.find((t) => t.length > 40);
+  assert.ok(urlTj, "URL 用の TJ 出力が存在すること");
+  const bigAdjustments = [...urlTj.matchAll(/>(-?\d+)</g)]
+    .map((m) => Math.abs(Number(m[1])))
+    .filter((n) => n >= 20);
+  assert.deepEqual(bigAdjustments, []);
+
+  // 明示的 Link アノテーションも完全な URL で保持されること
+  const uriMatches = [...latin1.matchAll(/\/URI \(([^)]+)\)/g)].map((m) => m[1]);
+  assert.deepEqual(uriMatches, [sampleUrl]);
+});
