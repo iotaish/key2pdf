@@ -299,6 +299,8 @@ export function encodeChartDrawableBinary(runtime, spec) {
         value: s.values.map((v) => ({ numericValue: Number(v) })),
       })),
     },
+    // 実スキーマの追加フィールド (legendFrame #3 / 各種 style 参照 #9-#19) をそのまま埋め込む
+    ...(spec.chartExtra || {}),
   });
   const chartBytes = TSCHArchives.ChartArchive.toBinary(chartMsg);
   // Protobuf field #10000, wireType 2 (length-delimited): tag = (10000 << 3) | 2 = 80002

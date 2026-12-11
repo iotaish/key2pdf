@@ -5,8 +5,25 @@ import "../src/pdf_builder.js";
 import "../src/rich_keynote_extractor.js";
 import "../src/canvas_renderer.js";
 import "../src/index.js";
+import { concatBytes, encodeVarint } from "./iwa_test_harness.js";
 
 const { Key2Pdf, RichKeynoteExtractor, CanvasRenderer } = globalThis.Key2Pdf;
+
+// 手組み protobuf ペイロード用の小ヘルパ (5021 unknown field #10000 内の ChartArchive 等)
+const doubleLE = (v) => {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setFloat64(0, v, true);
+  return b;
+};
+const fieldVarint = (no, v) => concatBytes([encodeVarint((no << 3) | 0), encodeVarint(v)]);
+const fieldBytes = (no, bytes) =>
+  concatBytes([encodeVarint((no << 3) | 2), encodeVarint(bytes.length), bytes]);
+const refBytes = (id) => fieldVarint(1, id); // TSP.Reference #1 identifier
+const pointBytes = (x, y) =>
+  concatBytes([
+    concatBytes([encodeVarint((1 << 3) | 1), doubleLE(x)]),
+    concatBytes([encodeVarint((2 << 3) | 1), doubleLE(y)]),
+  ]);
 
 function createSpyCanvasClass() {
   const ops = [];
@@ -3798,6 +3815,388 @@ Deno.test("CanvasRenderer: alternatingRows=false では交互行背景を塗ら�
     for (const t of ["a", "b", "c"]) {
       assert.ok(ops.some((o) => o.type === "fillText" && o.text === t));
     }
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("RichKeynoteExtractor: グラフ実スタイル(シリーズ色/タイトル/軸/凡例/データラベル)を5021と参照アーカイブから抽出する", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+
+  // TSCH.ChartArchive (unknown field #10000 内) の手組みバイナリ
+  // 実スキーマ: #1 chartType / #3 legendFrame / #10 chartNonStyle / #13-14 axis refs /
+  // #18 seriesPrivateStyles / #19 seriesNonStyles (TSP.SparseReferenceArray)
+  const chartArchivePayload = concatBytes([
+    fieldVarint(1, 1), // chartType = 1 (column)
+    fieldBytes(
+      3,
+      concatBytes([ // legendFrame: TSCH.RectArchive
+        fieldBytes(1, pointBytes(320, 20)), // origin
+        fieldBytes(2, pointBytes(90, 50)), // size
+      ]),
+    ),
+    fieldBytes(10, refBytes(700)), // chartNonStyle
+    fieldBytes(13, refBytes(702)), // valueAxisStyles[0]
+    fieldBytes(14, refBytes(701)), // valueAxisNonstyles[0]
+    fieldBytes(15, refBytes(702)), // categoryAxisStyles[0]
+    fieldBytes(
+      18,
+      concatBytes([ // seriesPrivateStyles
+        fieldBytes(2, concatBytes([fieldVarint(1, 0), fieldBytes(2, refBytes(703))])),
+        fieldBytes(2, concatBytes([fieldVarint(1, 1), fieldBytes(2, refBytes(704))])),
+      ]),
+    ),
+    fieldBytes(
+      19,
+      concatBytes([ // seriesNonStyles
+        fieldBytes(2, concatBytes([fieldVarint(1, 0), fieldBytes(2, refBytes(705))])),
+      ]),
+    ),
+  ]);
+  const unknownSym = Symbol("protobuf-ts/unknown");
+  const chartData = {
+    super: {
+      geometry: { position: { x: 100, y: 100 }, size: { width: 400, height: 240 } },
+    },
+  };
+  chartData[unknownSym] = [{
+    no: 10000,
+    wireType: 2,
+    data: concatBytes([encodeVarint(chartArchivePayload.length), chartArchivePayload]),
+  }];
+
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: { size: { width: 1280, height: 720 }, slideTree: { slides: [{ identifier: "n1" }] } },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{ info: { type: 5 }, data: { drawablesZOrder: [{ identifier: "chart1" }] } }],
+    }],
+    ["chart1", { messages: [{ info: { type: 5021 }, data: chartData }] }],
+    // 5014 ChartNonStyleArchive: title #10 / showlegend #11 / showtitle #13
+    ["700", {
+      messages: [{
+        info: { type: 5014 },
+        data: {
+          tschchartinfodefaulttitle: "売上推移",
+          tschchartinfodefaultshowlegend: true,
+          tschchartinfodefaultshowtitle: true,
+        },
+      }],
+    }],
+    // 5016 ChartAxisNonStyleArchive: usermin #11 / usermax #12
+    ["701", {
+      messages: [{
+        info: { type: 5016 },
+        data: {
+          tschchartaxisdefaultusermin: { numberArchive: 0 },
+          tschchartaxisdefaultusermax: { numberArchive: 100 },
+          tschchartaxisvalueshowlabels: true,
+        },
+      }],
+    }],
+    // 5012 ChartAxisStyleArchive: valueshowaxis #25 / categoryshowaxis #67
+    ["702", {
+      messages: [{
+        info: { type: 5012 },
+        data: { tschchartaxisvalueshowaxis: true, tschchartaxiscategoryshowaxis: true },
+      }],
+    }],
+    // 5011 ChartSeriesStyleArchive: barfill #10 / defaultfill #50
+    ["703", {
+      messages: [{
+        info: { type: 5011 },
+        data: { tschchartseriesbarfill: { color: { r: 1, g: 0, b: 0, a: 1 } } },
+      }],
+    }],
+    ["704", {
+      messages: [{
+        info: { type: 5011 },
+        data: { tschchartseriesdefaultfill: { color: { r: 0, g: 0, b: 1, a: 1 } } },
+      }],
+    }],
+    // 5015 ChartSeriesNonStyleArchive: barshowvaluelabels #12
+    ["705", {
+      messages: [{ info: { type: 5015 }, data: { tschchartseriesbarshowvaluelabels: true } }],
+    }],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => undefined,
+          readZipBytes: () => Promise.resolve(new Uint8Array()),
+          detectMime: () => "image/png",
+          parseChart: () => ({
+            type: "bar",
+            categories: ["Q1", "Q2"],
+            series: [{ name: "国内", values: [10, 50] }, { name: "海外", values: [20, 30] }],
+          }),
+          parseTableRows: () => [],
+        },
+      });
+    },
+  };
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
+    const chart = doc.scenes[0].items.find((i) => i.kind === "chart");
+    assert.ok(chart);
+    assert.equal(chart.chart.type, "bar");
+    assert.deepEqual(chart.chart.categories, ["Q1", "Q2"]);
+    // タイトル / 凡例
+    assert.equal(chart.chart.title, "売上推移");
+    assert.equal(chart.chart.showTitle, true);
+    assert.equal(chart.chart.showLegend, true);
+    assert.equal(chart.chart.legendPosition, "right");
+    assert.deepEqual(chart.chart.legendFrame, { x: 320, y: 20, width: 90, height: 50 });
+    // 軸
+    assert.equal(chart.chart.showValueAxis, true);
+    assert.equal(chart.chart.showCategoryAxis, true);
+    assert.equal(chart.chart.valueAxisMin, 0);
+    assert.equal(chart.chart.valueAxisMax, 100);
+    // データラベル
+    assert.equal(chart.chart.showValueLabels, true);
+    // シリーズ実色 (barfill → series0, defaultfill → series1)
+    assert.equal(chart.chart.series[0].color, "rgba(255, 0, 0, 1)");
+    assert.equal(chart.chart.series[1].color, "rgba(0, 0, 255, 1)");
+    assert.deepEqual(chart.chart.series[0].values, [10, 50]);
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+  }
+});
+
+Deno.test("CanvasRenderer: グラフのシリーズ色・タイトル・Y軸目盛・凡例・データラベルを描画する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1280,
+        height: 720,
+        items: [{
+          id: "c1",
+          kind: "chart",
+          zIndex: 0,
+          x: 100,
+          y: 100,
+          width: 400,
+          height: 240,
+          chart: {
+            type: "bar",
+            categories: ["Q1", "Q2"],
+            series: [
+              { name: "国内", values: [10, 50], color: "rgba(255, 0, 0, 1)" },
+              { name: "海外", values: [20, 30], color: "rgba(0, 0, 255, 1)" },
+            ],
+            title: "売上推移",
+            showTitle: true,
+            showLegend: true,
+            legendPosition: "right",
+            showValueAxis: true,
+            valueAxisMin: 0,
+            valueAxisMax: 100,
+            showValueLabels: true,
+          },
+        }],
+      }],
+    };
+    const pdfRes = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(pdfRes.ok, true);
+    assert.equal(pdfRes.pageCount, 1);
+
+    // タイトル
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "売上推移"));
+    // 凡例: シリーズ名 + 実色スウォッチ
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "国内"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "海外"));
+    assert.ok(ops.some((o) => o.type === "fillRect" && o.fillStyle === "rgba(255, 0, 0, 1)"));
+    assert.ok(ops.some((o) => o.type === "fillRect" && o.fillStyle === "rgba(0, 0, 255, 1)"));
+    // Y軸スケールラベル (valueAxisMax=100 由来の目盛 0,25,50,75,100)
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "100"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "0"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "25"));
+    // データラベル (showValueLabels)
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "50"));
+    assert.ok(ops.some((o) => o.type === "fillText" && o.text === "30"));
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
+
+Deno.test("RichKeynoteExtractor: TST.CellStyleArchive(6004)の4辺別罫線を実スキーマフィールドから抽出する", async () => {
+  const originalParser = globalThis.ManabaExtIworkParser;
+
+  const objects = new Map([
+    ["doc", {
+      messages: [{
+        info: { type: 2 },
+        data: { size: { width: 1280, height: 720 }, slideTree: { slides: [{ identifier: "n1" }] } },
+      }],
+    }],
+    ["n1", { messages: [{ info: { type: 4 }, data: { slide: { identifier: "s1" } } }] }],
+    ["s1", {
+      messages: [{ info: { type: 5 }, data: { drawablesZOrder: [{ identifier: "tbl1" }] } }],
+    }],
+    ["tbl1", {
+      messages: [{
+        info: { type: 6000 },
+        data: {
+          super: { geometry: { position: { x: 50, y: 60 }, size: { width: 300, height: 80 } } },
+          tableModel: { identifier: "tm1" },
+        },
+      }],
+    }],
+    ["tm1", {
+      messages: [{
+        info: { type: 6001 },
+        data: {
+          numberOfRows: 1,
+          numberOfColumns: 1,
+          bodyCellStyle: { identifier: "cs1" },
+          baseDataStore: { stringTable: { identifier: "st1" } },
+        },
+      }],
+    }],
+    ["st1", {
+      messages: [{
+        info: { type: 6005 },
+        data: { entries: [{ key: 1, refcount: 1, string: "セル" }] },
+      }],
+    }],
+    // 6004 CellStyleArchive: cellProperties #11 → topStroke #10 / rightStroke #11 /
+    // bottomStroke #12 / leftStroke #13 (TSD.StrokeArchive: color #1 / width #2 / pattern #6)
+    ["cs1", {
+      messages: [{
+        info: { type: 6004 },
+        data: {
+          cellProperties: {
+            topStroke: { color: { r: 1, g: 0, b: 0, a: 1 }, width: 4, pattern: { type: 1 } },
+            rightStroke: { color: { r: 0, g: 0, b: 1, a: 1 }, width: 2, pattern: { type: 2 } },
+            bottomStroke: {
+              color: { r: 0, g: 0, b: 0, a: 1 },
+              width: 1.5,
+              pattern: { type: 0, pattern: [6, 4] },
+            },
+            leftStroke: { color: { r: 0, g: 1, b: 0, a: 1 }, width: 0, pattern: { type: 1 } },
+          },
+        },
+      }],
+    }],
+  ]);
+
+  globalThis.ManabaExtIworkParser = {
+    __decodeRaw() {
+      return Promise.resolve({
+        zip: { files: {} },
+        limits: {},
+        objects,
+        decodedMessages: objects.size,
+        skippedFrames: 0,
+        helpers: {
+          findDataFile: () => undefined,
+          readZipBytes: () => Promise.resolve(new Uint8Array()),
+          detectMime: () => "image/png",
+          parseChart: () => undefined,
+          parseTableRows: () => [["セル"]],
+        },
+      });
+    },
+  };
+
+  try {
+    const doc = await RichKeynoteExtractor.extractDocument(new Uint8Array([1, 2, 3]));
+    const tbl = doc.scenes[0].items.find((i) => i.kind === "table");
+    assert.ok(tbl);
+    const cs = tbl.cellStyles[0][0];
+    assert.ok(cs);
+    // 従来の borderColor (先頭の有効ストローク) は維持
+    assert.equal(cs.borderColor, "rgba(255, 0, 0, 1)");
+    // 4辺別: top=太線ソリッド, bottom=破線, right=pattern.type=2 → null, left=width=0 → null
+    assert.deepEqual(cs.borders, {
+      top: { color: "rgba(255, 0, 0, 1)", width: 4, dashPattern: null },
+      bottom: { color: "rgba(0, 0, 0, 1)", width: 1.5, dashPattern: [6, 4] },
+    });
+  } finally {
+    globalThis.ManabaExtIworkParser = originalParser;
+  }
+});
+
+Deno.test("CanvasRenderer: テーブルセルの4辺別枠線を辺ごとに色・太さ・dashで描画する", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1280,
+        height: 720,
+        items: [{
+          id: "t1",
+          kind: "table",
+          zIndex: 0,
+          x: 50,
+          y: 60,
+          width: 300,
+          height: 80,
+          rows: [["A", "B"]],
+          columnWidths: [150, 150],
+          rowHeights: [80],
+          cellStyles: [[
+            {
+              borders: {
+                top: { color: "rgba(255, 0, 0, 1)", width: 4, dashPattern: null },
+                bottom: { color: "rgba(0, 0, 0, 1)", width: 1.5, dashPattern: [6, 4] },
+              },
+            },
+            null,
+          ]],
+          headerRows: 0,
+          headerColumns: 0,
+          merges: [],
+          fontSize: 24,
+        }],
+      }],
+    };
+    const pdfRes = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(pdfRes.ok, true);
+    assert.equal(pdfRes.pageCount, 1);
+
+    // セル(0,0) は top/bottom の2辺のみ stroke、セル(0,1) は従来どおり strokeRect 1回
+    const strokes = ops.filter((o) => o.type === "stroke");
+    assert.equal(strokes.length, 2);
+    assert.equal(strokes[0].strokeStyle, "rgba(255, 0, 0, 1)");
+    assert.equal(strokes[0].lineWidth, 4);
+    assert.equal(strokes[1].strokeStyle, "rgba(0, 0, 0, 1)");
+    assert.equal(strokes[1].lineWidth, 1.5);
+    const rects = ops.filter((o) => o.type === "strokeRect");
+    assert.equal(rects.length, 1);
+    // top 辺: (50,60)-(200,60), bottom 辺: (50,140)-(200,140) ※セル(0,0)は幅150
+    assert.ok(ops.some((o) => o.type === "moveTo" && o.x === 50 && o.y === 60));
+    assert.ok(ops.some((o) => o.type === "lineTo" && o.x === 200 && o.y === 60));
+    assert.ok(ops.some((o) => o.type === "moveTo" && o.x === 50 && o.y === 140));
+    assert.ok(ops.some((o) => o.type === "lineTo" && o.x === 200 && o.y === 140));
+    // bottom 辺は dash [6,4]、描画後に dash リセットされる
+    assert.ok(
+      ops.some((o) =>
+        o.type === "setLineDash" && o.dash.length === 2 && o.dash[0] === 6 && o.dash[1] === 4
+      ),
+    );
+    const dashIdx = ops.findIndex((o) => o.type === "setLineDash" && o.dash[0] === 6);
+    assert.ok(ops.slice(dashIdx).some((o) => o.type === "setLineDash" && o.dash.length === 0));
   } finally {
     globalThis.OffscreenCanvas = originalOffscreen;
   }
