@@ -272,7 +272,10 @@
     if (bounds) {
       // TSD.LineEndArchive の path は +Y が進行方向、endPoint が軸線との接続基準点
       const maxDim = Math.max(bounds.width, bounds.height, 1);
-      const targetSpan = Math.max(11, (Number(strokeWidth) || 3) * 3.6);
+      // 矢尻の長辺スパンは線幅に比例させ、極細線 (1-2px) でも視認できるよう下限 11px を設ける。
+      // 太線 (6-12px) では線幅の 3.6 倍で頭が大きすぎず小さすぎない比率になる
+      const strokeW = Number(strokeWidth) > 0 ? Number(strokeWidth) : 3;
+      const targetSpan = Math.max(11, strokeW * 3.6);
       const scale = targetSpan / maxDim;
       const anchorX = Number.isFinite(Number(lineEnd.endPoint?.x))
         ? Number(lineEnd.endPoint.x)
@@ -281,11 +284,14 @@
       const endY = Number.isFinite(Number(lineEnd.endPoint?.y))
         ? Number(lineEnd.endPoint.y)
         : bounds.minY;
+      // セットバックは常に (tipY - endY) から導く。open arrow (endPoint が先端頂点) や
+      // T バー (endPoint がバー上) は tipY - endY = 0 となり軸線は先端まで伸びる一方、
+      // 中空の閉形状 (hollow circle / hollow diamond など isFilled: false, endPoint が基部)
+      // では endPoint までセットバックし、軸線が中空内部を横切らないようにする
+      const isFilled = lineEnd.isFilled !== false;
       const rawSetback = Math.max(0, (tipY - endY) * scale);
       // 塗りつぶし矢尻の接続境界でサブピクセル隙間が出ないよう最小限 (0.5px) の重なりを残す
-      const seamOverlap = lineEnd.isFilled !== false && rawSetback > 1
-        ? Math.min(0.5, rawSetback * 0.1)
-        : 0;
+      const seamOverlap = isFilled && rawSetback > 1 ? Math.min(0.5, rawSetback * 0.1) : 0;
       return {
         hasPath: true,
         elements: lineEnd.elements,
@@ -965,8 +971,21 @@
 
     if (pathInfo?.pointType !== undefined) {
       if (pathInfo.pointType === 0 || pathInfo.pointType === 1 || pathInfo.pointType === 10) {
-        const headW = Math.min(absW * 0.45, Math.max(absW * 0.25, absH * 0.55));
-        const shaftInset = absH * 0.25;
+        // 矢印の形状パラメータは pointPathSource.point (naturalSize 座標系の制御点) が運ぶ:
+        // x = 矢頭の長さ (進行方向の先端から内側への距離), y = 軸の上下インセット。
+        // naturalWidth/naturalHeight から absW/absH へスケールして使い、無い場合は固定比率にフォールバック
+        const natW = Number(pathInfo.naturalWidth) || 0;
+        const natH = Number(pathInfo.naturalHeight) || 0;
+        const cp = pathInfo.controlPoint;
+        let headW = Math.min(absW * 0.45, Math.max(absW * 0.25, absH * 0.55));
+        let shaftInset = absH * 0.25;
+        if (
+          cp && Number.isFinite(Number(cp.x)) && Number.isFinite(Number(cp.y)) && natW > 0 &&
+          natH > 0
+        ) {
+          headW = Math.min(absW, Math.max(0, Number(cp.x) * (absW / natW)));
+          shaftInset = Math.min(absH / 2, Math.max(0, Number(cp.y) * (absH / natH)));
+        }
         if (pathInfo.pointType === 1) {
           // 右向き矢印
           ctx.moveTo(rx, ry + shaftInset);
@@ -1005,7 +1024,20 @@
         // 5-point star
         const cx = rx + absW / 2;
         const cy = ry + absH / 2;
-        const innerRatio = 0.4;
+        // 星の内径比は pointPathSource.point と中心 (natW/2, natH/2) との距離から求める
+        // (外周頂点は楕円上で正規化距離 1 なので、制御点の正規化距離がそのまま内径比になる)
+        const natW = Number(pathInfo.naturalWidth) || 0;
+        const natH = Number(pathInfo.naturalHeight) || 0;
+        const cp = pathInfo.controlPoint;
+        let innerRatio = 0.4;
+        if (
+          cp && Number.isFinite(Number(cp.x)) && Number.isFinite(Number(cp.y)) && natW > 0 &&
+          natH > 0
+        ) {
+          const nx = (Number(cp.x) - natW / 2) / (natW / 2);
+          const ny = (Number(cp.y) - natH / 2) / (natH / 2);
+          innerRatio = Math.min(1, Math.max(0, Math.hypot(nx, ny)));
+        }
         for (let i = 0; i < 10; i++) {
           const rRatio = i % 2 === 0 ? 1 : innerRatio;
           const a = -Math.PI / 2 + (i * Math.PI) / 5;
