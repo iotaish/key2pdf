@@ -3601,14 +3601,14 @@ Deno.test("CanvasRenderer: 表セルのリッチテキスト(複数ラン装飾�
           x: 40,
           y: 40,
           width: 360,
-          height: 132,
+          height: 176,
           rows: [["項目", "詳細"], [
             { text: longText, align: "left", verticalAlign: "top" },
             "赤太字下線取消ハイライト",
-          ]],
-          richCells: [[null, null], [null, richCell]],
+          ], ["第2本文", "行3"]],
+          richCells: [[null, null], [null, richCell], [null, null]],
           columnWidths: [160, 200],
-          rowHeights: [44, 88],
+          rowHeights: [44, 88, 44],
           headerRows: 1,
           alternatingRows: true,
           bandedFillColor: "rgba(9, 8, 7, 1)",
@@ -3620,7 +3620,7 @@ Deno.test("CanvasRenderer: 表セルのリッチテキスト(複数ラン装飾�
     const res = await CanvasRenderer.renderDocumentToPdf(doc);
     assert.equal(res.ok, true);
 
-    // 交互行背景: ヘッダ行は #e2e8f0、奇数行は bandedFillColor
+    // 交互行背景: ヘッダ行は #e2e8f0、第1本文行(r=1)は白、第2本文行(r=2)は bandedFillColor
     assert.ok(
       ops.some((o) =>
         o.type === "fillRect" && o.x === 40 && o.y === 40 && o.fillStyle === "#e2e8f0"
@@ -3629,12 +3629,18 @@ Deno.test("CanvasRenderer: 表セルのリッチテキスト(複数ラン装飾�
     assert.ok(
       ops.some((o) =>
         o.type === "fillRect" && o.x === 40 && o.y === 84 && o.w === 160 && o.h === 88 &&
+        o.fillStyle === "#ffffff"
+      ),
+    );
+    assert.ok(
+      ops.some((o) =>
+        o.type === "fillRect" && o.x === 40 && o.y === 172 && o.w === 160 && o.h === 44 &&
         o.fillStyle === "rgba(9, 8, 7, 1)"
       ),
     );
     assert.ok(
       ops.some((o) =>
-        o.type === "fillRect" && o.x === 200 && o.y === 84 && o.w === 200 && o.h === 88 &&
+        o.type === "fillRect" && o.x === 200 && o.y === 172 && o.w === 200 && o.h === 44 &&
         o.fillStyle === "rgba(9, 8, 7, 1)"
       ),
     );
@@ -3659,9 +3665,10 @@ Deno.test("CanvasRenderer: 表セルのリッチテキスト(複数ラン装飾�
       ops.some((o) => o.type === "fillRect" && o.fillStyle === "rgba(255, 243, 161, 0.75)"),
     );
 
-    // 長いテキストセルは横圧縮されず複数行に自動折り返しされる (セル (1,0): x 40..200, y >= 84)
+    // 長いテキストセルは横圧縮されず複数行に自動折り返しされる (セル (1,0): x 40..200, y 84..172)
     const wrapOps = ops.filter((o) =>
-      o.type === "fillText" && o.x >= 48 && o.x < 200 && o.y >= 84 && hasCjkTest(o.text)
+      o.type === "fillText" && o.x >= 48 && o.x < 200 && o.y >= 84 && o.y < 172 &&
+      hasCjkTest(o.text)
     );
     assert.ok(wrapOps.length >= 2);
     assert.equal(wrapOps.map((o) => o.text).join(""), longText);

@@ -97,8 +97,46 @@
     return null;
   }
 
+  function decodeAstMergeRanges(modelData, rowCount, colCount) {
+    const formulas = modelData?.mergeOwner?.formulaStore?.formulas;
+    if (!Array.isArray(formulas) || formulas.length === 0) return [];
+    const merges = [];
+    for (const f of formulas) {
+      const nodes = f?.formula?.aSTNodeArray?.aSTNode || [];
+      for (const node of nodes) {
+        const tract = node?.aSTColonTract;
+        if (!tract) continue;
+        const absRows = Array.isArray(tract.absoluteRow) ? tract.absoluteRow : [];
+        const absCols = Array.isArray(tract.absoluteColumn) ? tract.absoluteColumn : [];
+        if (absRows.length === 0 || absCols.length === 0) continue;
+        const rRange = absRows[0];
+        const cRange = absCols[0];
+        const r0 = Number(rRange?.rangeBegin);
+        const r1 = Number.isFinite(rRange?.rangeEnd) ? Number(rRange.rangeEnd) : r0;
+        const c0 = Number(cRange?.rangeBegin);
+        const c1 = Number.isFinite(cRange?.rangeEnd) ? Number(cRange.rangeEnd) : c0;
+        const rowSpan = r1 - r0 + 1;
+        const colSpan = c1 - c0 + 1;
+        if (
+          Number.isInteger(r0) &&
+          Number.isInteger(c0) &&
+          r0 >= 0 &&
+          c0 >= 0 &&
+          r0 < rowCount &&
+          c0 < colCount &&
+          rowSpan >= 1 &&
+          colSpan >= 1 &&
+          (rowSpan > 1 || colSpan > 1)
+        ) {
+          merges.push({ row: r0, col: c0, rowSpan, colSpan });
+        }
+      }
+    }
+    return merges;
+  }
+
   /**
-   * TST.MergeRegionMapArchive (type 6144) から結合セル範囲一覧を抽出する
+   * TST.MergeRegionMapArchive (type 6144) および mergeOwner.formulaStore から結合セル範囲一覧を抽出する
    * @param {Map<string, object>} un
    * @param {object} modelData
    * @param {number} rowCount
@@ -106,33 +144,44 @@
    * @returns {Array<{ row: number, col: number, rowSpan: number, colSpan: number }>}
    */
   function extractTableMerges(un, modelData, rowCount, colCount) {
-    const mergeId = refId(modelData?.baseDataStore?.mergeRegionMap) || refId(modelData?.mergeOwner);
-    if (!mergeId) return [];
-    const mergeData = (un.get(mergeId)?.messages || []).find((m) => m?.info?.type === 6144)?.data;
-    if (!mergeData?.cellRange?.length) return [];
-
     const merges = [];
-    for (const cr of mergeData.cellRange) {
-      const origin = decodeCellId(cr?.origin);
-      const sz = cr?.size;
-      if (!origin || !sz) continue;
-      const colSpan = Number.isFinite(sz.numColumns)
-        ? Number(sz.numColumns)
-        : (Number(sz.packedData || 0) >>> 0) & 0xffff;
-      const rowSpan = Number.isFinite(sz.numRows)
-        ? Number(sz.numRows)
-        : (Number(sz.packedData || 0) >>> 16) & 0xffff;
-      if (
-        origin.row >= 0 &&
-        origin.col >= 0 &&
-        origin.row < rowCount &&
-        origin.col < colCount &&
-        rowSpan >= 1 &&
-        colSpan >= 1 &&
-        (rowSpan > 1 || colSpan > 1)
-      ) {
-        merges.push({ row: origin.row, col: origin.col, rowSpan, colSpan });
+    const seen = new Set();
+    const pushMerge = (m) => {
+      const key = `${m.row},${m.col}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      merges.push(m);
+    };
+
+    const mergeId = refId(modelData?.baseDataStore?.mergeRegionMap) || refId(modelData?.mergeOwner);
+    if (mergeId) {
+      const mergeData = (un.get(mergeId)?.messages || []).find((m) => m?.info?.type === 6144)?.data;
+      for (const cr of mergeData?.cellRange || []) {
+        const origin = decodeCellId(cr?.origin);
+        const sz = cr?.size;
+        if (!origin || !sz) continue;
+        const colSpan = Number.isFinite(sz.numColumns)
+          ? Number(sz.numColumns)
+          : (Number(sz.packedData || 0) >>> 0) & 0xffff;
+        const rowSpan = Number.isFinite(sz.numRows)
+          ? Number(sz.numRows)
+          : (Number(sz.packedData || 0) >>> 16) & 0xffff;
+        if (
+          origin.row >= 0 &&
+          origin.col >= 0 &&
+          origin.row < rowCount &&
+          origin.col < colCount &&
+          rowSpan >= 1 &&
+          colSpan >= 1 &&
+          (rowSpan > 1 || colSpan > 1)
+        ) {
+          pushMerge({ row: origin.row, col: origin.col, rowSpan, colSpan });
+        }
       }
+    }
+
+    for (const m of decodeAstMergeRanges(modelData, rowCount, colCount)) {
+      pushMerge(m);
     }
     return merges;
   }
@@ -394,17 +443,69 @@
     return hasExplicitBorders ? { borders, hasExplicitBorders } : null;
   }
 
+  function formatTableNumberCell(rawStr, fmt) {
+    if (!fmt || Number(fmt.formatType) !== 256) return rawStr;
+    const str = String(rawStr ?? "").trim();
+    if (!/^-?\d+(?:\.\d+)?$/.test(str)) return rawStr;
+    let formatted = str;
+    const dec = Number(fmt.decimalPlaces);
+    if (Number.isInteger(dec) && dec >= 0 && dec <= 20) {
+      const num = Number(str);
+      if (Number.isFinite(num) && Math.abs(num) < 1e15) {
+        formatted = num.toFixed(dec);
+      }
+    }
+    if (fmt.showThousandsSeparator === true) {
+      const [intPart, fracPart] = formatted.split(".");
+      const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+      formatted = fracPart !== undefined ? `${withCommas}.${fracPart}` : withCommas;
+    }
+    return formatted;
+  }
+
   /**
-   * TST.RichTextPayloadArchive (6218) および日付セル (l === 5) を補完する
+   * TST.RichTextPayloadArchive (6218)・styleTable・formatTable・日付セル (l === 5) を補完する
    * @param {Map<string, object>} un
    * @param {object} modelData
    * @param {Array<Array<string>>} rows
-   * @returns {Map<string, object>}
+   * @param {Record<string, string | undefined>} [zoneTextStyleIds]
+   * @returns {{ richCells: Map<string, object>, cellStyleRefIds: Map<string, string>, textStyleRefIds: Map<string, string> }}
    */
-  function applyDateAndRichTextTableCells(un, modelData, rows) {
+  function extractTableCellsMeta(un, modelData, rows, zoneTextStyleIds = {}) {
     const richCells = new Map();
+    const cellStyleRefIds = new Map();
+    const textStyleRefIds = new Map();
+
+    const styleTableId = refId(modelData?.baseDataStore?.styleTable);
+    const styleRefByKey = new Map();
+    if (styleTableId) {
+      const styleList = (un.get(styleTableId)?.messages || []).find((m) =>
+        m?.info?.type === 6005 || m?.info?.type === 6201
+      )?.data;
+      for (const entry of styleList?.entries || []) {
+        const sRef = refId(entry?.reference);
+        if (Number.isFinite(entry?.key) && sRef) {
+          styleRefByKey.set(Number(entry.key), sRef);
+        }
+      }
+    }
+
+    const fmtTableId = refId(modelData?.baseDataStore?.formatTable);
+    const formatByKey = new Map();
+    if (fmtTableId) {
+      const fmtList = (un.get(fmtTableId)?.messages || []).find((m) =>
+        m?.info?.type === 6005 || m?.info?.type === 6201
+      )?.data;
+      for (const entry of fmtList?.entries || []) {
+        if (Number.isFinite(entry?.key) && entry?.format) {
+          formatByKey.set(Number(entry.key), entry.format);
+        }
+      }
+    }
+
     const rtTableId = refId(modelData?.baseDataStore?.richTextTable);
-    const payloadByKey = new Map();
+    const payloadStorageByKey = new Map();
+    const directPayloads = [];
     if (rtTableId) {
       const rtList = (un.get(rtTableId)?.messages || []).find((m) =>
         m?.info?.type === 6005 || m?.info?.type === 6201
@@ -414,21 +515,30 @@
         const payload = payloadId
           ? (un.get(payloadId)?.messages || []).find((m) => m?.info?.type === 6218)?.data
           : null;
-        if (!payload) continue;
-        const rich = extractRichText(un, refId(payload.storage), {});
-        if (!rich?.plainText) continue;
+        const storageId = refId(payload?.storage);
+        if (!payload || !storageId) continue;
         if (payload.cellid) {
           const coord = decodeCellId(payload.cellid);
-          if (coord && rows[coord.row]?.[coord.col] !== undefined && !rows[coord.row][coord.col]) {
-            rows[coord.row][coord.col] = rich.plainText;
-            richCells.set(`${coord.row},${coord.col}`, rich);
+          if (coord && rows[coord.row]?.[coord.col] !== undefined) {
+            directPayloads.push({ row: coord.row, col: coord.col, storageId });
           }
         }
         if (Number.isFinite(entry?.key)) {
-          payloadByKey.set(Number(entry.key), rich);
+          payloadStorageByKey.set(Number(entry.key), storageId);
         }
       }
     }
+
+    const rowCount = Number(modelData?.numberOfRows || rows.length);
+    const hdrRows = Number(modelData?.numberOfHeaderRows || 0);
+    const hdrCols = Number(modelData?.numberOfHeaderColumns || 0);
+    const footerRows = Number(modelData?.numberOfFooterRows || 0);
+    const defaultTsForCell = (r, c) => {
+      if (footerRows > 0 && r >= rowCount - footerRows) return zoneTextStyleIds.footer;
+      if (r < hdrRows) return zoneTextStyleIds.headerRow;
+      if (c < hdrCols) return zoneTextStyleIds.headerCol;
+      return zoneTextStyleIds.body;
+    };
 
     const tileSize = Math.max(1, Number(modelData?.baseDataStore?.tiles?.tileSize || 256));
     for (const tileRef of modelData?.baseDataStore?.tiles?.tiles || []) {
@@ -442,40 +552,119 @@
         const buf = rInfo?.cellStorageBuffer;
         const offs = rInfo?.cellOffsets;
         if (!rows[r] || !buf?.length || !offs?.length) continue;
+        const wide = Boolean(rInfo?.hasWideOffsets);
+        const stride = wide ? 4 : 2;
+        const sentinel = wide ? 0xffffffff : 0xffff;
         const dv = new DataView(offs.buffer, offs.byteOffset, offs.byteLength);
         const present = [];
-        for (let c = 0; c < Math.min(rows[r].length, Math.floor(offs.length / 2)); c++) {
-          const off = dv.getUint16(c * 2, true);
-          if (off < 0xffff) present.push({ col: c, off });
+        for (let c = 0; c < Math.min(rows[r].length, Math.floor(offs.length / stride)); c++) {
+          const off = wide ? dv.getUint32(c * 4, true) : dv.getUint16(c * 2, true);
+          if (off < sentinel) present.push({ col: c, off });
         }
         for (let i = 0; i < present.length; i++) {
           const cur = present[i];
           const end = i + 1 < present.length ? present[i + 1].off : buf.length;
-          if (cur.off + 16 > end || buf[cur.off] !== 5) continue;
+          const cellLen = end - cur.off;
+          if (cellLen < 12 || buf[cur.off] !== 5) continue;
           const cellType = buf[cur.off + 1];
-          if (cellType !== 5 && cellType !== 9) continue;
-          const cDv = new DataView(buf.buffer, buf.byteOffset + cur.off, end - cur.off);
+          const cDv = new DataView(buf.buffer, buf.byteOffset + cur.off, cellLen);
           const flags = cDv.getUint32(8, true);
           let pos = 12;
           if (flags & 1) pos += 16;
-          if (cellType === 5 && (flags & 2) && pos + 8 <= end - cur.off) {
-            const formatted = formatAppleSecondsDate(cDv.getFloat64(pos, true));
-            if (formatted && !rows[r][cur.col]) rows[r][cur.col] = formatted;
-            continue;
+          if (flags & 2) {
+            if (cellType === 5 && pos + 8 <= cellLen) {
+              const formatted = formatAppleSecondsDate(cDv.getFloat64(pos, true));
+              if (formatted && !rows[r][cur.col]) rows[r][cur.col] = formatted;
+            }
+            pos += 8;
           }
-          if (flags & 2) pos += 8;
           if (flags & 4) pos += 8;
-          if (cellType === 9 && (flags & 8) && pos + 4 <= end - cur.off) {
-            const rich = payloadByKey.get(cDv.getUint32(pos, true));
-            if (rich) {
-              rows[r][cur.col] = rich.plainText;
-              richCells.set(`${r},${cur.col}`, rich);
+          let stringOrLegacyRtId = null;
+          if (flags & 8) {
+            if (pos + 4 <= cellLen) stringOrLegacyRtId = cDv.getUint32(pos, true);
+            pos += 4;
+          }
+          let richTextId = null;
+          if (flags & 16) {
+            if (pos + 4 <= cellLen) richTextId = cDv.getUint32(pos, true);
+            pos += 4;
+          }
+          if (flags & 32) {
+            if (pos + 4 <= cellLen) {
+              const csId = styleRefByKey.get(cDv.getUint32(pos, true));
+              if (csId) cellStyleRefIds.set(`${r},${cur.col}`, csId);
+            }
+            pos += 4;
+          }
+          let cellTsId;
+          if (flags & 64) {
+            if (pos + 4 <= cellLen) {
+              cellTsId = styleRefByKey.get(cDv.getUint32(pos, true));
+              if (cellTsId) textStyleRefIds.set(`${r},${cur.col}`, cellTsId);
+            }
+            pos += 4;
+          }
+          for (const skipBit of [128, 256, 512, 1024, 2048]) {
+            if (flags & skipBit) pos += 4;
+          }
+          let baseFmtId = null;
+          if (flags & 4096) {
+            if (pos + 4 <= cellLen) baseFmtId = cDv.getUint32(pos, true);
+            pos += 4;
+          }
+          let numberFmtId = null;
+          if (flags & 8192) {
+            if (pos + 4 <= cellLen) numberFmtId = cDv.getUint32(pos, true);
+            pos += 4;
+          }
+          if ((cellType === 2 || cellType === 10) && rows[r][cur.col]) {
+            const numFmt = numberFmtId !== null ? formatByKey.get(numberFmtId) : null;
+            const baseFmt = baseFmtId !== null ? formatByKey.get(baseFmtId) : null;
+            const fmt = (numFmt && Number(numFmt.formatType) === 256) ? numFmt : baseFmt;
+            if (fmt) rows[r][cur.col] = formatTableNumberCell(rows[r][cur.col], fmt);
+          }
+
+          if (cellType === 9) {
+            const rtKey = richTextId ?? stringOrLegacyRtId;
+            const storageId = rtKey !== null ? payloadStorageByKey.get(rtKey) : undefined;
+            if (storageId) {
+              const rich = extractRichText(un, storageId, {
+                defaultParaStyleId: cellTsId || defaultTsForCell(r, cur.col),
+              });
+              if (rich?.plainText) {
+                rows[r][cur.col] = rich.plainText;
+                richCells.set(`${r},${cur.col}`, rich);
+              }
             }
           }
         }
       }
     }
-    return richCells;
+
+    for (const dp of directPayloads) {
+      const cellKey = `${dp.row},${dp.col}`;
+      if (richCells.has(cellKey)) continue;
+      const rich = extractRichText(un, dp.storageId, {
+        defaultParaStyleId: textStyleRefIds.get(cellKey) || defaultTsForCell(dp.row, dp.col),
+      });
+      if (rich?.plainText && !rows[dp.row][dp.col]) {
+        rows[dp.row][dp.col] = rich.plainText;
+        richCells.set(cellKey, rich);
+      }
+    }
+
+    return { richCells, cellStyleRefIds, textStyleRefIds };
+  }
+
+  /**
+   * 旧互換エクスポート用ラッパ
+   * @param {Map<string, object>} un
+   * @param {object} modelData
+   * @param {Array<Array<string>>} rows
+   * @returns {Map<string, object>}
+   */
+  function applyDateAndRichTextTableCells(un, modelData, rows) {
+    return extractTableCellsMeta(un, modelData, rows).richCells;
   }
 
   /**
@@ -502,7 +691,13 @@
     const geomW = Number(geom.size?.width || 0);
     const geomH = Number(geom.size?.height || 0);
     const rawRows = helpers.parseTableRows(un, modelData);
-    const rawRichCells = applyDateAndRichTextTableCells(un, modelData, rawRows);
+    const cellsMeta = extractTableCellsMeta(un, modelData, rawRows, {
+      body: refId(modelData.bodyTextStyle),
+      headerRow: refId(modelData.headerRowTextStyle),
+      headerCol: refId(modelData.headerColumnTextStyle),
+      footer: refId(modelData.footerRowTextStyle),
+    });
+    const rawRichCells = cellsMeta.richCells;
     const banding = extractTableBanding(un, modelData);
     const sidecarBorders = extractStrokeSidecar(un, modelData);
 
@@ -593,9 +788,20 @@
         const baseTs = isFooter ? ftrRowTs : isHdrRow ? hdrRowTs : isHdrCol ? hdrColTs : bodyTs;
         const rowCs = resolveCellStyle(un, rowMeta.cellStyleIds[r]);
         const colCs = resolveCellStyle(un, colMeta.cellStyleIds[c]);
+        const cellCs = resolveCellStyle(un, cellsMeta.cellStyleRefIds.get(`${r},${c}`));
         const rowTs = resolveCharParaStyle(un, rowMeta.textStyleIds[r]);
         const colTs = resolveCharParaStyle(un, colMeta.textStyleIds[c]);
-        const merged = mergeTriStateObject(baseTs, rowTs, colTs, baseCs, rowCs, colCs);
+        const cellTs = resolveCharParaStyle(un, cellsMeta.textStyleRefIds.get(`${r},${c}`));
+        const merged = mergeTriStateObject(
+          baseTs,
+          rowTs,
+          colTs,
+          cellTs,
+          baseCs,
+          rowCs,
+          colCs,
+          cellCs,
+        );
 
         const mergeHead = mergeSpanByHead.get(`${vr},${vc}`);
         const vrBottom = mergeHead
@@ -632,10 +838,10 @@
           }
           : null;
 
-        // 4辺別罫線は辺単位で3値継承する (tableStyleGrid → baseCs → rowCs → colCs → strokeSidecar)
+        // 4辺別罫線は辺単位で3値継承する (tableStyleGrid → baseCs → rowCs → colCs → cellCs → strokeSidecar)
         const mergedBorders = {};
         let hasExplicitBorders = false;
-        for (const src of [gridEdge, baseCs, rowCs, colCs, sidecarSrc]) {
+        for (const src of [gridEdge, baseCs, rowCs, colCs, cellCs, sidecarSrc]) {
           if (src?.hasExplicitBorders) hasExplicitBorders = true;
           if (src?.borders && typeof src.borders === "object") {
             for (const side of ["top", "right", "bottom", "left"]) {
@@ -649,12 +855,16 @@
         if (Object.keys(merged).length === 0 && !hasExplicitBorders) return null;
 
         hasAnyCustomStyle = true;
+        const hasFillValue = Boolean(merged.fillColor || merged.fillGradient);
+        const explicitCellTransparent = Boolean(
+          !hasFillValue &&
+            (cellCs?.hasExplicitFill || rowCs?.hasExplicitFill || colCs?.hasExplicitFill),
+        );
         return {
           fillColor: merged.fillColor || null,
           fillGradient: merged.fillGradient || null,
-          transparentFill: Boolean(
-            merged.hasExplicitFill && !merged.fillColor && !merged.fillGradient,
-          ),
+          transparentFill: Boolean(merged.hasExplicitFill && !hasFillValue),
+          cellTransparentFill: explicitCellTransparent,
           borderColor: merged.borderColor || null,
           borders,
           color: merged.color || merged.tsdFillColor || null,
@@ -666,6 +876,11 @@
           verticalAlign: merged.verticalAlign || null,
           padding: merged.padding || null,
           textWrap: typeof merged.textWrap === "boolean" ? merged.textWrap : undefined,
+          tabs: Array.isArray(merged.tabs) ? merged.tabs : null,
+          defaultTabStops: Number.isFinite(merged.defaultTabStops)
+            ? Number(merged.defaultTabStops)
+            : 0,
+          decimalTab: typeof merged.decimalTab === "string" ? merged.decimalTab : null,
         };
       })
     );
