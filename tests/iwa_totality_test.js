@@ -1,11 +1,7 @@
 // tests/iwa_totality_test.js — 実 .iwa/.key バイナリ合成による仕様全域・不変条件・境界・PDF 自己検証テストスイート
 
 import assert from "node:assert/strict";
-import "../src/zip_reader.js";
-import "../src/pdf_builder.js";
-import "../src/rich_keynote_extractor.js";
-import "../src/canvas_renderer.js";
-import "../src/index.js";
+import "./load_key2pdf.js";
 
 import {
   buildIwaBytes,

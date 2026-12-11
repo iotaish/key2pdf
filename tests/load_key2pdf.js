@@ -1,0 +1,9 @@
+// tests/load_key2pdf.js — MODULE_FILES と同一順序で src/ モジュールを読み込むテスト共通ローダ
+
+import "../src/zip_reader.js";
+import "../src/pdf_builder.js";
+import "../src/shared/geometry.js";
+import "../src/shared/style_tri_state.js";
+import "../src/rich_keynote_extractor.js";
+import "../src/canvas_renderer.js";
+import "../src/index.js";

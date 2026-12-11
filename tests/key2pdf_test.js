@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { buildIwaBytes, buildKeyContainer, loadRealIworkRuntime } from "./iwa_test_harness.js";
-import "../src/zip_reader.js";
-import "../src/pdf_builder.js";
-import "../src/rich_keynote_extractor.js";
-import "../src/canvas_renderer.js";
-import "../src/index.js";
-import { concatBytes, encodeVarint } from "./iwa_test_harness.js";
+import {
+  buildIwaBytes,
+  buildKeyContainer,
+  concatBytes,
+  encodeVarint,
+  loadRealIworkRuntime,
+} from "./iwa_test_harness.js";
+import "./load_key2pdf.js";
 
 const { Key2Pdf, RichKeynoteExtractor, CanvasRenderer } = globalThis.Key2Pdf;
 
