@@ -2253,3 +2253,124 @@ Deno.test("CanvasRenderer: 双方向短矢印と接続線でも棒の先端が�
     globalThis.OffscreenCanvas = originalOffscreen;
   }
 });
+
+Deno.test("CanvasRenderer: LineEndArchiveのelementsとendPointから矢尻形状描画と厳密セットバックを行う", async () => {
+  const originalOffscreen = globalThis.OffscreenCanvas;
+  const { SpyCanvas, ops } = createSpyCanvasClass();
+  globalThis.OffscreenCanvas = SpyCanvas;
+
+  const diamondPath = [
+    { type: 1, points: [{ x: 3, y: 0 }] },
+    { type: 2, points: [{ x: 6, y: 3 }] },
+    { type: 2, points: [{ x: 3, y: 6 }] },
+    { type: 2, points: [{ x: 0, y: 3 }] },
+    { type: 5, points: [] },
+  ];
+  const openChevronPath = [
+    { type: 1, points: [{ x: 0, y: 0 }] },
+    { type: 2, points: [{ x: 3, y: 5 }] },
+    { type: 2, points: [{ x: 6, y: 0 }] },
+  ];
+  const circlePath = [
+    { type: 1, points: [{ x: 3, y: 0 }] },
+    {
+      type: 4,
+      points: [{ x: 4.656854, y: 0 }, { x: 6, y: 1.343146 }, { x: 6, y: 3 }],
+    },
+    {
+      type: 4,
+      points: [{ x: 6, y: 4.656854 }, { x: 4.656854, y: 6 }, { x: 3, y: 6 }],
+    },
+    {
+      type: 4,
+      points: [{ x: 1.343146, y: 6 }, { x: 0, y: 4.656854 }, { x: 0, y: 3 }],
+    },
+    {
+      type: 4,
+      points: [{ x: 0, y: 1.343146 }, { x: 1.343146, y: 0 }, { x: 3, y: 0 }],
+    },
+    { type: 5, points: [] },
+  ];
+
+  try {
+    const doc = {
+      scenes: [{
+        width: 1920,
+        height: 1080,
+        items: [
+          {
+            id: "diamond-to-circle",
+            kind: "shape",
+            zIndex: 0,
+            x: 100,
+            y: 200,
+            width: 300,
+            height: 0,
+            angle: 0,
+            isLine: true,
+            shapeStyle: {
+              strokeColor: "rgba(0, 0, 0, 1)",
+              strokeWidth: 5, // targetSpan=18, scale=3
+              tailLineEnd: {
+                identifier: "filled diamond",
+                isFilled: true,
+                endPoint: { x: 3, y: 0 }, // setback = 6*3 - 0.5 = 17.5
+                elements: diamondPath,
+              },
+              headLineEnd: {
+                identifier: "filled circle",
+                isFilled: true,
+                endPoint: { x: 3, y: 3 }, // setback = 3*3 - 0.5 = 8.5 (円の中心)
+                elements: circlePath,
+              },
+            },
+          },
+          {
+            id: "open-chevron",
+            kind: "shape",
+            zIndex: 1,
+            x: 100,
+            y: 400,
+            width: 300,
+            height: 0,
+            angle: 0,
+            isLine: true,
+            shapeStyle: {
+              strokeColor: "rgba(0, 0, 0, 1)",
+              strokeWidth: 5,
+              headLineEnd: {
+                identifier: "open arrow",
+                isFilled: false,
+                endPoint: { x: 3, y: 5 }, // setback = 0 (先端頂点に接続)
+                elements: openChevronPath,
+              },
+            },
+          },
+        ],
+      }],
+    };
+
+    const res = await CanvasRenderer.renderDocumentToPdf(doc);
+    assert.equal(res.ok, true);
+
+    // diamond(setback=17.5) と circle(setback=8.5) で左右のセットバック距離が非対称に反映される
+    const line1Move = ops.find((o) => o.type === "moveTo" && o.y === 200);
+    const line1End = ops.find((o) => o.type === "lineTo" && o.y === 200);
+    assert.ok(line1Move && Math.abs(line1Move.x - 117.5) < 0.01);
+    assert.ok(line1End && Math.abs(line1End.x - 391.5) < 0.01);
+    // filled circle の bezierCurveTo が描画されていること
+    assert.equal(ops.filter((o) => o.type === "bezierCurveTo").length, 4);
+
+    // open arrow (endPoint = (3,5)) はセットバック 0 で先端まで描かれ、矢尻は stroke で描画される
+    const line2Move = ops.find((o) => o.type === "moveTo" && o.y === 400);
+    const line2End = ops.find((o) => o.type === "lineTo" && o.y === 400);
+    assert.equal(line2Move.x, 100);
+    assert.equal(line2End.x, 400);
+    // open arrow の頂点座標 (0,0) が描かれていること
+    const openTipMove = ops.findLast((o) => o.type === "moveTo");
+    assert.ok(openTipMove && openTipMove.x < 0);
+    assert.equal(ops[ops.length - 1].type, "stroke");
+  } finally {
+    globalThis.OffscreenCanvas = originalOffscreen;
+  }
+});
