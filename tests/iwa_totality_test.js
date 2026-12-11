@@ -1958,7 +1958,7 @@ Deno.test("Spec Wave 2a: Notes(15)・Mask(3006)非矩形クリップ・ベジェ
         messages: [{
           type: 5,
           data: {
-            drawablesZOrder: [ref(10), ref(20), ref(30), ref(31), ref(32), ref(33)],
+            drawablesZOrder: [ref(10), ref(20), ref(22), ref(30), ref(31), ref(32), ref(33)],
             note: ref(40),
           },
         }],
@@ -2062,6 +2062,34 @@ Deno.test("Spec Wave 2a: Notes(15)・Mask(3006)非矩形クリップ・ベジェ
           },
         }],
       },
+      {
+        // 2次ベジェ (quadCurveTo) の接続線: 直線化されず曲線サンプリングされること
+        id: 22,
+        messages: [{
+          type: 3009,
+          data: {
+            super: {
+              super: {
+                geometry: { position: { x: 40, y: 600 }, size: { width: 200, height: 100 } },
+              },
+              style: ref(21),
+              pathsource: {
+                connectionLinePathSource: {
+                  super: {
+                    naturalSize: { width: 200, height: 100 },
+                    path: {
+                      elements: [
+                        { type: 1, points: [{ x: 0, y: 50 }] },
+                        { type: 3, points: [{ x: 100, y: -50 }, { x: 200, y: 50 }] },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          },
+        }],
+      },
       { id: 30, messages: [{ type: 5021, binary: pieBin }] },
       { id: 31, messages: [{ type: 5021, binary: donutBin }] },
       { id: 32, messages: [{ type: 5021, binary: stackedBin }] },
@@ -2084,6 +2112,14 @@ Deno.test("Spec Wave 2a: Notes(15)・Mask(3006)非矩形クリップ・ベジェ
     const connItem = doc.scenes[0].items.find((i) => i.kind === "connection");
     assert.ok(connItem?.pathInfo?.elements?.length >= 2);
 
+    // 2次ベジェ (type 3) 接続線も抽出されること
+    const connItems = doc.scenes[0].items.filter((i) => i.kind === "connection");
+    assert.equal(connItems.length, 2);
+    const connQuad = connItems.find((c) =>
+      c.pathInfo?.elements?.some((el) => Number(el.type) === 3)
+    );
+    assert.ok(connQuad);
+
     const chartTypes = doc.scenes[0].items.filter((i) => i.kind === "chart").map((c) =>
       c.chart.type
     );
@@ -2098,6 +2134,14 @@ Deno.test("Spec Wave 2a: Notes(15)・Mask(3006)非矩形クリップ・ベジェ
     assert.ok(ops.some((o) => o.type === "drawImage"));
     assert.ok(ops.some((o) => o.type === "arc"));
     assert.ok(ops.some((o) => o.type === "fillRect" && o.fillStyle === "#0b9fe8"));
+
+    // id 22 の 2次ベジェ (type 3) 接続線は直線化されず曲線サンプリングのポリラインで描画されること
+    // (始点 (40,650) -> 終点 (240,650)、弧の頂点は弦 y=650 から 50px 上の (140,600))
+    const quadLineTos = ops.filter((o) =>
+      o.type === "lineTo" && o.x >= 40 && o.x <= 240 && o.y >= 590 && o.y <= 660
+    );
+    assert.ok(quadLineTos.length >= 40, `quadLineTos=${quadLineTos.length}`);
+    assert.ok(quadLineTos.some((o) => o.y < 630), "quad curve deviates from chord y=650");
   } finally {
     globalThis.ManabaExtIworkParser = originalParser;
     globalThis.OffscreenCanvas = originalOffscreen;
