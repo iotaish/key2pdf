@@ -134,7 +134,7 @@ export interface DeckDiffReport {
 }
 
 export const DIFF_CLI_USAGE = `Usage:
-  deno task diff [options] <file-or-dir.key...>
+  bun run diff [options] <file-or-dir.key...>
 
 Options:
   --out <dir>              出力先ディレクトリ（既定: .diff-report/<deck-or-suite>）
@@ -433,10 +433,7 @@ export function compareUrlSets(
 
   const overConcatenated: OverConcatenatedUrl[] = [];
   const overSeen = new Set<string>();
-  const actualInspectionPool = dedupeNormalizedUrls([
-    ...actualUnion,
-    ...actualRawTokens,
-  ]);
+  const actualInspectionPool = dedupeNormalizedUrls([...actualUnion, ...actualRawTokens]);
 
   const oracleEntries = oracleUrls.map((url) => ({
     url,
@@ -455,7 +452,8 @@ export function compareUrlSets(
       ) {
         suffix = candidateDecoded.slice(oracleEntry.decoded.length);
       } else if (
-        candidate.length > oracleEntry.url.length && candidate.startsWith(oracleEntry.url)
+        candidate.length > oracleEntry.url.length &&
+        candidate.startsWith(oracleEntry.url)
       ) {
         suffix = candidate.slice(oracleEntry.url.length);
       }
@@ -473,8 +471,8 @@ export function compareUrlSets(
     }
   }
 
-  const hasMismatch = onlyInOracle.length > 0 || onlyInActual.length > 0 ||
-    overConcatenated.length > 0;
+  const hasMismatch =
+    onlyInOracle.length > 0 || onlyInActual.length > 0 || overConcatenated.length > 0;
 
   return {
     oracleUrls,
@@ -490,7 +488,9 @@ export function compareUrlSets(
 
 function tokenizeTextForComparison(text: string): Map<string, number> {
   const counts = new Map<string, number>();
-  const normalized = String(text ?? "").normalize("NFKC").toLowerCase();
+  const normalized = String(text ?? "")
+    .normalize("NFKC")
+    .toLowerCase();
   const addToken = (tok: string) => {
     if (!tok) return;
     counts.set(tok, (counts.get(tok) || 0) + 1);
@@ -501,11 +501,9 @@ function tokenizeTextForComparison(text: string): Map<string, number> {
     addToken(match[0]);
   }
   // 日本語・CJK 文字列は 2-gram（1文字のみなら単文字）で比較
-  for (
-    const match of normalized.matchAll(
-      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu,
-    )
-  ) {
+  for (const match of normalized.matchAll(
+    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu,
+  )) {
     const seq = match[0];
     if (seq.length === 1) {
       addToken(seq);
@@ -522,8 +520,14 @@ function tokenizeTextForComparison(text: string): Map<string, number> {
  * ページ抽出テキストを NFKC + トークンバッグ（単語 + 日本語 2-gram）で比較する
  */
 export function comparePageTexts(oracleText: string, actualText: string): TextComparison {
-  const oracleNorm = String(oracleText ?? "").normalize("NFKC").replace(/\s+/g, " ").trim();
-  const actualNorm = String(actualText ?? "").normalize("NFKC").replace(/\s+/g, " ").trim();
+  const oracleNorm = String(oracleText ?? "")
+    .normalize("NFKC")
+    .replace(/\s+/g, " ")
+    .trim();
+  const actualNorm = String(actualText ?? "")
+    .normalize("NFKC")
+    .replace(/\s+/g, " ")
+    .trim();
   const oracleTokens = tokenizeTextForComparison(oracleNorm);
   const actualTokens = tokenizeTextForComparison(actualNorm);
 
@@ -551,9 +555,8 @@ export function comparePageTexts(oracleText: string, actualText: string): TextCo
 
   const union = oracleTotal + actualTotal - intersection;
   const tokenRecall = oracleTotal === 0 ? (actualTotal === 0 ? 1 : 0) : intersection / oracleTotal;
-  const tokenPrecision = actualTotal === 0
-    ? (oracleTotal === 0 ? 1 : 0)
-    : intersection / actualTotal;
+  const tokenPrecision =
+    actualTotal === 0 ? (oracleTotal === 0 ? 1 : 0) : intersection / actualTotal;
   const tokenJaccard = union === 0 ? 1 : intersection / union;
 
   return {
@@ -601,7 +604,10 @@ export class DiffReportBuilder {
 
       let severity: PageSeverity = "ok";
       if (
-        page.oracleMissing || page.actualMissing || urlComparison.hasMismatch || overMaxThreshold
+        page.oracleMissing ||
+        page.actualMissing ||
+        urlComparison.hasMismatch ||
+        overMaxThreshold
       ) {
         severity = "fail";
       } else if (
@@ -636,9 +642,8 @@ export class DiffReportBuilder {
 
     const pageCount = pages.length;
     const pageCountMismatch = swiftDiff.oraclePageCount !== swiftDiff.actualPageCount;
-    const avgDiffPixelRatio = pageCount > 0
-      ? pages.reduce((acc, p) => acc + p.diffPixelRatio, 0) / pageCount
-      : 0;
+    const avgDiffPixelRatio =
+      pageCount > 0 ? pages.reduce((acc, p) => acc + p.diffPixelRatio, 0) / pageCount : 0;
     const maxDiffPixelRatio = pageCount > 0 ? Math.max(...pages.map((p) => p.diffPixelRatio)) : 0;
     const minSsim = pageCount > 0 ? Math.min(...pages.map((p) => p.ssim)) : 1;
     const avgSsim = pageCount > 0 ? pages.reduce((acc, p) => acc + p.ssim, 0) / pageCount : 1;
@@ -664,9 +669,9 @@ export class DiffReportBuilder {
     }
     if (maxDiffRatio !== undefined && maxDiffPixelRatio > maxDiffRatio) {
       failureReasons.push(
-        `最大画素差分率 ${(maxDiffPixelRatio * 100).toFixed(2)}% が許容上限 ${
-          (maxDiffRatio * 100).toFixed(2)
-        }% を超過`,
+        `最大画素差分率 ${(maxDiffPixelRatio * 100).toFixed(2)}% が許容上限 ${(
+          maxDiffRatio * 100
+        ).toFixed(2)}% を超過`,
       );
     }
     const missingPages = pages.filter((p) => p.oracleMissing || p.actualMissing).length;
@@ -707,8 +712,8 @@ function embedReportJsonInHtml(
   const target = templateHtml.includes(quotedPlaceholder)
     ? quotedPlaceholder
     : templateHtml.includes(rawPlaceholder)
-    ? rawPlaceholder
-    : null;
+      ? rawPlaceholder
+      : null;
   if (!target) {
     throw new Error(`Template HTML does not contain ${rawPlaceholder}`);
   }
@@ -749,10 +754,11 @@ export function formatTerminalSummary(report: DeckDiffReport, reportHtmlPath: st
   }
 
   const worst = [...report.pages]
-    .sort((a, b) =>
-      (b.urlComparison.hasMismatch ? 1 : 0) - (a.urlComparison.hasMismatch ? 1 : 0) ||
-      b.diffPixelRatio - a.diffPixelRatio ||
-      a.ssim - b.ssim
+    .sort(
+      (a, b) =>
+        (b.urlComparison.hasMismatch ? 1 : 0) - (a.urlComparison.hasMismatch ? 1 : 0) ||
+        b.diffPixelRatio - a.diffPixelRatio ||
+        a.ssim - b.ssim,
     )
     .slice(0, 5);
 
@@ -828,7 +834,7 @@ export function assignUniqueDeckSlugs(items: Array<{ absPath: string }>): Unique
     const relSegs = entry.segs.slice(commonLen).filter((s) => s.length > 0);
     const displayPath = relSegs.length > 0 ? relSegs.join("/") : entry.normalized;
     const slugParts = relSegs.map((seg, idx) =>
-      sanitizeSlugSegment(idx === relSegs.length - 1 ? seg.replace(/\.key$/i, "") : seg)
+      sanitizeSlugSegment(idx === relSegs.length - 1 ? seg.replace(/\.key$/i, "") : seg),
     );
     let candidate = slugParts.join("__") || "deck";
     const hash = fnv1aHex(displayPath);
@@ -1015,9 +1021,7 @@ interface NormalizedBaselineDeck {
   pagesByNum: Map<number, CorpusPageMetricLite>;
 }
 
-function normalizeBaselineDecks(
-  baseline: CorpusDiffReport | DeckDiffReport,
-): {
+function normalizeBaselineDecks(baseline: CorpusDiffReport | DeckDiffReport): {
   generatedAt?: string;
   byDeckId: Map<string, NormalizedBaselineDeck>;
   uniqueByName: Map<string, NormalizedBaselineDeck>;
@@ -1109,8 +1113,8 @@ export function compareCorpusWithBaseline(
 
   for (const deck of decks) {
     if (deck.status === "error") continue;
-    const baseDeck = normBase.byDeckId.get(deck.deckId) ??
-      normBase.uniqueByName.get(deck.inputName);
+    const baseDeck =
+      normBase.byDeckId.get(deck.deckId) ?? normBase.uniqueByName.get(deck.inputName);
     if (!baseDeck || baseDeck.status === "error") {
       newDecks += 1;
       continue;
@@ -1130,7 +1134,8 @@ export function compareCorpusWithBaseline(
 
       const newLinkMismatch = !basePage.hasLinkMismatch && curPage.hasLinkMismatch;
       const resolvedLinkMismatch = basePage.hasLinkMismatch && !curPage.hasLinkMismatch;
-      const newMissingPage = !(basePage.oracleMissing || basePage.actualMissing) &&
+      const newMissingPage =
+        !(basePage.oracleMissing || basePage.actualMissing) &&
         (curPage.oracleMissing || curPage.actualMissing);
 
       const reasons: string[] = [];
@@ -1199,15 +1204,17 @@ export function compareCorpusWithBaseline(
     };
   }
 
-  regressedPages.sort((a, b) =>
-    b.deltaDiffPixelRatio - a.deltaDiffPixelRatio ||
-    a.deckId.localeCompare(b.deckId) ||
-    a.pageNumber - b.pageNumber
+  regressedPages.sort(
+    (a, b) =>
+      b.deltaDiffPixelRatio - a.deltaDiffPixelRatio ||
+      a.deckId.localeCompare(b.deckId) ||
+      a.pageNumber - b.pageNumber,
   );
-  improvedPages.sort((a, b) =>
-    a.deltaDiffPixelRatio - b.deltaDiffPixelRatio ||
-    a.deckId.localeCompare(b.deckId) ||
-    a.pageNumber - b.pageNumber
+  improvedPages.sort(
+    (a, b) =>
+      a.deltaDiffPixelRatio - b.deltaDiffPixelRatio ||
+      a.deckId.localeCompare(b.deckId) ||
+      a.pageNumber - b.pageNumber,
   );
 
   return {
@@ -1385,19 +1392,21 @@ export class CorpusReportBuilder {
     }
 
     const severityRank: Record<PageSeverity, number> = { fail: 2, warn: 1, ok: 0 };
-    allPages.sort((a, b) =>
-      (severityRank[b.severity] || 0) - (severityRank[a.severity] || 0) ||
-      b.diffPixelRatio - a.diffPixelRatio ||
-      a.ssim - b.ssim ||
-      a.deckId.localeCompare(b.deckId) ||
-      a.pageNumber - b.pageNumber
+    allPages.sort(
+      (a, b) =>
+        (severityRank[b.severity] || 0) - (severityRank[a.severity] || 0) ||
+        b.diffPixelRatio - a.diffPixelRatio ||
+        a.ssim - b.ssim ||
+        a.deckId.localeCompare(b.deckId) ||
+        a.pageNumber - b.pageNumber,
     );
     const topWorstPages = allPages.slice(0, 30);
 
-    lowTextRecallPages.sort((a, b) =>
-      a.tokenRecall - b.tokenRecall ||
-      a.deckId.localeCompare(b.deckId) ||
-      a.pageNumber - b.pageNumber
+    lowTextRecallPages.sort(
+      (a, b) =>
+        a.tokenRecall - b.tokenRecall ||
+        a.deckId.localeCompare(b.deckId) ||
+        a.pageNumber - b.pageNumber,
     );
 
     const activeDecks = deckEntries.filter((d) => d.status !== "error");
@@ -1417,15 +1426,16 @@ export class CorpusReportBuilder {
       0,
     );
 
-    const avgDiffPixelRatio = activeDecks.length > 0
-      ? activeDecks.reduce((acc, d) => acc + d.avgDiffPixelRatio, 0) / activeDecks.length
-      : 0;
-    const maxDiffPixelRatio = activeDecks.length > 0
-      ? Math.max(...activeDecks.map((d) => d.maxDiffPixelRatio))
-      : 0;
-    const avgSsim = activeDecks.length > 0
-      ? activeDecks.reduce((acc, d) => acc + d.avgSsim, 0) / activeDecks.length
-      : 1;
+    const avgDiffPixelRatio =
+      activeDecks.length > 0
+        ? activeDecks.reduce((acc, d) => acc + d.avgDiffPixelRatio, 0) / activeDecks.length
+        : 0;
+    const maxDiffPixelRatio =
+      activeDecks.length > 0 ? Math.max(...activeDecks.map((d) => d.maxDiffPixelRatio)) : 0;
+    const avgSsim =
+      activeDecks.length > 0
+        ? activeDecks.reduce((acc, d) => acc + d.avgSsim, 0) / activeDecks.length
+        : 1;
     const minSsim = activeDecks.length > 0 ? Math.min(...activeDecks.map((d) => d.minSsim)) : 1;
 
     const failureReasons: string[] = [];
@@ -1492,10 +1502,9 @@ export function formatCorpusTerminalSummary(
       ` | Pages: oracle=${report.totalOraclePages}, actual=${report.totalActualPages}`,
   );
   lines.push(
-    `Visual: avgDiff=${(report.avgDiffPixelRatio * 100).toFixed(2)}% maxDiff=${
-      (report.maxDiffPixelRatio * 100).toFixed(2)
-    }%` +
-      ` | SSIM avg=${report.avgSsim.toFixed(4)} min=${report.minSsim.toFixed(4)}`,
+    `Visual: avgDiff=${(report.avgDiffPixelRatio * 100).toFixed(2)}% maxDiff=${(
+      report.maxDiffPixelRatio * 100
+    ).toFixed(2)}%` + ` | SSIM avg=${report.avgSsim.toFixed(4)} min=${report.minSsim.toFixed(4)}`,
   );
   lines.push(
     `Links: mismatchPages=${report.totalLinkMismatchPages}, overConcatenated=${report.totalOverConcatenatedCount}` +
@@ -1521,11 +1530,12 @@ export function formatCorpusTerminalSummary(
   if (report.topWorstPages.length > 0) {
     lines.push("Top worst pages across corpus:");
     for (const p of report.topWorstPages.slice(0, 8)) {
-      const deltaStr = p.deltaDiffPixelRatio !== undefined
-        ? ` delta=${p.deltaDiffPixelRatio >= 0 ? "+" : ""}${
-          (p.deltaDiffPixelRatio * 100).toFixed(2)
-        }pt`
-        : "";
+      const deltaStr =
+        p.deltaDiffPixelRatio !== undefined
+          ? ` delta=${p.deltaDiffPixelRatio >= 0 ? "+" : ""}${(p.deltaDiffPixelRatio * 100).toFixed(
+              2,
+            )}pt`
+          : "";
       const linkFlag = p.hasLinkMismatch ? " [LINK]" : "";
       lines.push(
         `  ${p.deckId} P${String(p.pageNumber).padStart(2, "0")}: ` +
