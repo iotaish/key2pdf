@@ -1,0 +1,22 @@
+{
+  "name": "key2pdf",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test tests/",
+    "typecheck": "bun check --no-script -p tsconfig.src.json && bun check --no-script",
+    "lint": "biome lint src scripts tests",
+    "fmt": "bun fmt --no-script src scripts tests",
+    "fmt:check": "bun fmt --no-script --check src scripts tests",
+    "build": "bun run scripts/build.ts",
+    "check": "bun run fmt:check && bun run lint && bun run typecheck && bun run test",
+    "diff": "bun run scripts/diff_keynote.ts"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@types/bun": "^1.5.0"
+  }
+}

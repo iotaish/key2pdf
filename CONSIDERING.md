@@ -17,17 +17,17 @@
    - `Data/` ディレクトリに格納されるのは画像・動画・音声・プレビュー等のメディアアセットのみであり、通常のテキスト用 `.ttf` / `.otf` バイナリは含まれません（画像を貼り付けた場合やアウトライン化した図形のみ例外）。
 
 1. **`key2pdf` におけるフォント解決**
-   - [text_layout.js](src/renderer/text_layout.js) の `POSTSCRIPT_FAMILY_MAP` および `resolveCssFamilyStack` により、IWA の PostScript 名（例: `UDEVGothic-*`）を CSS フォントファミリー列へ変換し、Canvas2D の `ctx.font` へ渡しています。
+   - [text_layout.ts](src/renderer/text_layout.ts) の `POSTSCRIPT_FAMILY_MAP` および `resolveCssFamilyStack` により、IWA の PostScript 名（例: `UDEVGothic-*`）を CSS フォントファミリー列へ変換し、Canvas2D の `ctx.font` へ渡しています。
    - `@font-face` や `FontFace` API による読み込みは行っておらず、実行環境（macOS 上のブラウザ / Playwright Chromium 等）に該当フォントがインストールされていれば OS 経由で描画され、未導入環境ではフォールバックスタック（`"Osaka-Mono"`, `"Menlo"`, `monospace` 等）が使われます。
 
 1. **ブラウザ JS から OS フォント本体を参照できない制約**
    - Canvas2D にフォント名を指定して「描画させる」ことはできても、PDF 埋め込み（サブセット化）に必要な `.ttf` / `.otf` の生バイト列を通常のブラウザ JS サンドボックスから取得することはできません（ローカルファイル読取禁止・フィンガープリンティング対策）。
-   - Chromium の Local Font Access API（`window.queryLocalFonts()`）は毎回ユーザーの権限許可プロンプトを必要とし、Safari / Firefox / 拡張機能コンテキスト / Deno 等で共通利用できないため依存前提にできません。
+   - Chromium の Local Font Access API（`window.queryLocalFonts()`）は毎回ユーザーの権限許可プロンプトを必要とし、Safari / Firefox / 拡張機能コンテキスト / Bun 等で共通利用できないため依存前提にできません。
 
 ## 2. 文字を含めた全ページ JPEG 方式の理由とデータ量傾向
 
 1. **全ページ JPEG 方式を採用している理由**
-   - 外部サーバー不要・純 JS 単一バンドルという要件下でフォントバイナリを取得できないため、見た目をブラウザの Canvas2D で確定させて JPEG（`/DCTDecode`）として埋め込み、検索・コピー・リンク検出用に `3 Tr`（不可視モード）＋最小ダミー TTF `/Key2PdfHidden` の透明テキスト層を重ねています（[canvas_renderer.js](src/canvas_renderer.js), [pdf_builder.js](src/pdf_builder.js)）。
+   - 外部サーバー不要・純 JS 単一バンドルという要件下でフォントバイナリを取得できないため、見た目をブラウザの Canvas2D で確定させて JPEG（`/DCTDecode`）として埋め込み、検索・コピー・リンク検出用に `3 Tr`（不可視モード）＋最小ダミー TTF `/Key2PdfHidden` の透明テキスト層を重ねています（[canvas_renderer.ts](src/canvas_renderer.ts), [pdf_builder.ts](src/pdf_builder.ts)）。
    - 文字装飾（縁取り・影・ルビ・上付き/下付き・下線・取り消し線・段落網掛け・約物詰め・多段組）と図形表現（グラデーション・反射・ブラシ風ストローク）を Canvas2D 一本に集約でき、実測幅と折り返し位置を透明テキスト層と揃えやすい利点があります。
 
 1. **変換後のデータ量増減の傾向**

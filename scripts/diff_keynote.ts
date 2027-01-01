@@ -1,7 +1,19 @@
 // scripts/diff_keynote.ts — macOS Keynote.app 純正 PDF × Playwright × Swift Differential Testing CLI
 
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import {
   assignUniqueDeckSlugs,
   type CorpusDeckInput,
@@ -19,14 +31,59 @@ import {
   type SwiftDiffOutput,
 } from "./diff_keynote_lib.ts";
 
-const ROOT_DIR = resolve(new URL("..", import.meta.url).pathname);
+const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPTS_DIR = join(ROOT_DIR, "scripts");
 const DIST_BUNDLE_PATH = join(ROOT_DIR, "dist", "key2pdf.bundle.js");
 const SWIFT_SOURCE_PATH = join(SCRIPTS_DIR, "pdf_diff.swift");
 const REPORT_TEMPLATE_PATH = join(SCRIPTS_DIR, "diff_report_template.html");
 const CORPUS_TEMPLATE_PATH = join(SCRIPTS_DIR, "diff_corpus_template.html");
 
-const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d];
+const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d] as const;
+
+interface CommandOutput {
+  success: boolean;
+  exitCode: number;
+  stdout: Uint8Array;
+  stderr: Uint8Array;
+}
+
+async function runCommand(
+  cmd: string,
+  args: string[],
+  options: {
+    cwd?: string;
+    stdout?: "pipe" | "ignore";
+    stderr?: "pipe" | "ignore";
+  } = {},
+): Promise<CommandOutput> {
+  const proc = Bun.spawn([cmd, ...args], {
+    cwd: options.cwd,
+    stdout: options.stdout ?? "pipe",
+    stderr: options.stderr ?? "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    options.stdout === "ignore" || !proc.stdout
+      ? Promise.resolve(new Uint8Array(0))
+      : new Response(proc.stdout).bytes(),
+    options.stderr === "ignore" || !proc.stderr
+      ? Promise.resolve(new Uint8Array(0))
+      : new Response(proc.stderr).bytes(),
+    proc.exited,
+  ]);
+  return {
+    success: exitCode === 0,
+    exitCode,
+    stdout,
+    stderr,
+  };
+}
+
+function toArrayBufferBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (bytes.buffer instanceof ArrayBuffer) {
+    return bytes as Uint8Array<ArrayBuffer>;
+  }
+  return new Uint8Array(bytes);
+}
 
 function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -41,7 +98,7 @@ async function sha256Hex(data: Uint8Array): Promise<string> {
 
 async function pathExists(p: string): Promise<boolean> {
   try {
-    await Deno.stat(p);
+    await stat(p);
     return true;
   } catch {
     return false;
@@ -56,12 +113,12 @@ function sanitizeSlug(name: string): string {
 
 async function collectFilesSorted(dirPath: string, prefix = ""): Promise<string[]> {
   const relPaths: string[] = [];
-  for await (const entry of Deno.readDir(dirPath)) {
+  for (const entry of await readdir(dirPath, { withFileTypes: true })) {
     const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
     const full = join(dirPath, entry.name);
-    if (entry.isDirectory) {
+    if (entry.isDirectory()) {
       relPaths.push(...(await collectFilesSorted(full, rel)));
-    } else if (entry.isFile) {
+    } else if (entry.isFile()) {
       relPaths.push(rel);
     }
   }
@@ -78,22 +135,22 @@ interface KeyInputData {
 
 async function loadKeyInputData(inputPath: string): Promise<KeyInputData> {
   const absPath = resolve(inputPath);
-  const stat = await Deno.stat(absPath);
+  const info = await stat(absPath);
   const name = basename(absPath);
 
-  if (stat.isFile) {
-    const zipBytes = await Deno.readFile(absPath);
+  if (info.isFile()) {
+    const zipBytes = toArrayBufferBytes(new Uint8Array(await readFile(absPath)));
     const sha256 = await sha256Hex(zipBytes);
     return { absPath, name, sha256, zipBytes };
   }
 
-  if (stat.isDirectory) {
+  if (info.isDirectory()) {
     const files = await collectFilesSorted(absPath);
     const encoder = new TextEncoder();
     const chunks: Uint8Array[] = [];
     for (const rel of files) {
       chunks.push(encoder.encode(`${rel}\0`));
-      chunks.push(await Deno.readFile(join(absPath, rel)));
+      chunks.push(new Uint8Array(await readFile(join(absPath, rel))));
       chunks.push(new Uint8Array([0]));
     }
     const totalLen = chunks.reduce((acc, c) => acc + c.byteLength, 0);
@@ -105,24 +162,20 @@ async function loadKeyInputData(inputPath: string): Promise<KeyInputData> {
     }
     const sha256 = await sha256Hex(combined);
 
-    const tmpDir = await Deno.makeTempDir({ prefix: "key2pdf_zip_" });
+    const tmpDir = await mkdtemp(join(tmpdir(), "key2pdf_zip_"));
     const tmpZip = join(tmpDir, "package.key");
     try {
-      const zipCmd = new Deno.Command("/usr/bin/zip", {
-        args: ["-r", "-q", "-X", tmpZip, "."],
+      const out = await runCommand("/usr/bin/zip", ["-r", "-q", "-X", tmpZip, "."], {
         cwd: absPath,
-        stdout: "piped",
-        stderr: "piped",
       });
-      const out = await zipCmd.output();
       if (!out.success) {
         const stderr = new TextDecoder().decode(out.stderr);
         throw new Error(`Failed to zip directory .key package (${absPath}): ${stderr}`);
       }
-      const zipBytes = await Deno.readFile(tmpZip);
+      const zipBytes = toArrayBufferBytes(new Uint8Array(await readFile(tmpZip)));
       return { absPath, name, sha256, zipBytes };
     } finally {
-      await Deno.remove(tmpDir, { recursive: true }).catch(() => {});
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 
@@ -131,14 +184,14 @@ async function loadKeyInputData(inputPath: string): Promise<KeyInputData> {
 
 async function walkDirForKeyFiles(dirPath: string, recursive: boolean): Promise<string[]> {
   const found: string[] = [];
-  for await (const entry of Deno.readDir(dirPath)) {
+  for (const entry of await readdir(dirPath, { withFileTypes: true })) {
     if (entry.name.startsWith(".")) continue;
     const full = join(dirPath, entry.name);
-    if (/\.key$/i.test(entry.name) && (entry.isFile || entry.isDirectory)) {
+    if (/\.key$/i.test(entry.name) && (entry.isFile() || entry.isDirectory())) {
       found.push(full);
       continue;
     }
-    if (recursive && entry.isDirectory) {
+    if (recursive && entry.isDirectory()) {
       found.push(...(await walkDirForKeyFiles(full, true)));
     }
   }
@@ -164,15 +217,15 @@ async function resolveInputDecks(
 
   for (const raw of inputs) {
     const abs = resolve(raw);
-    const stat = await Deno.stat(abs);
-    if (stat.isFile || (stat.isDirectory && /\.key$/i.test(abs))) {
+    const info = await stat(abs);
+    if (info.isFile() || (info.isDirectory() && /\.key$/i.test(abs))) {
       if (!seen.has(abs)) {
         seen.add(abs);
         resolved.push(abs);
       }
       continue;
     }
-    if (stat.isDirectory) {
+    if (info.isDirectory()) {
       hasDirectoryInput = true;
       dirCount += 1;
       singleDirName = basename(abs);
@@ -202,10 +255,10 @@ function isValidPdfBytes(bytes: Uint8Array): boolean {
 
 async function copyOrMoveFile(src: string, dest: string): Promise<void> {
   try {
-    await Deno.rename(src, dest);
+    await rename(src, dest);
   } catch {
-    await Deno.copyFile(src, dest);
-    await Deno.remove(src).catch(() => {});
+    await copyFile(src, dest);
+    await rm(src, { force: true }).catch(() => {});
   }
 }
 
@@ -247,37 +300,33 @@ class KeynoteOracleExporter {
     if (this.checkedInitialState) return;
     this.checkedInitialState = true;
     try {
-      const probe = new Deno.Command("/usr/bin/pgrep", {
-        args: ["-x", "Keynote"],
-        stdout: "null",
-        stderr: "null",
+      const res = await runCommand("/usr/bin/pgrep", ["-x", "Keynote"], {
+        stdout: "ignore",
+        stderr: "ignore",
       });
-      const res = await probe.output();
       this.initiallyRunning = res.success;
     } catch {
       this.initiallyRunning = true;
     }
   }
 
-  private async runOsascriptWithTimeout(args: string[]): Promise<Deno.CommandOutput> {
-    const cmd = new Deno.Command("/usr/bin/osascript", {
-      args,
-      stdout: "piped",
-      stderr: "piped",
+  private async runOsascriptWithTimeout(args: string[]): Promise<CommandOutput> {
+    const proc = Bun.spawn(["/usr/bin/osascript", ...args], {
+      stdout: "pipe",
+      stderr: "pipe",
     });
-    const child = cmd.spawn();
     let timedOut = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
     const timeoutId = setTimeout(() => {
       timedOut = true;
       try {
-        child.kill("SIGTERM");
+        proc.kill("SIGTERM");
       } catch {
         // ignore if already exited
       }
       killTimer = setTimeout(() => {
         try {
-          child.kill("SIGKILL");
+          proc.kill("SIGKILL");
         } catch {
           // ignore
         }
@@ -285,11 +334,15 @@ class KeynoteOracleExporter {
     }, this.timeoutSec * 1000);
 
     try {
-      const out = await child.output();
+      const [stdout, stderr, exitCode] = await Promise.all([
+        proc.stdout ? new Response(proc.stdout).bytes() : Promise.resolve(new Uint8Array(0)),
+        proc.stderr ? new Response(proc.stderr).bytes() : Promise.resolve(new Uint8Array(0)),
+        proc.exited,
+      ]);
       if (timedOut) {
         throw new Error(`Keynote AppleScript timed out after ${this.timeoutSec}s`);
       }
-      return out;
+      return { success: exitCode === 0, exitCode, stdout, stderr };
     } finally {
       clearTimeout(timeoutId);
       if (killTimer !== undefined) clearTimeout(killTimer);
@@ -297,16 +350,15 @@ class KeynoteOracleExporter {
   }
 
   async finish(): Promise<void> {
-    if (Deno.build.os !== "darwin") return;
+    if (process.platform !== "darwin") return;
     if (!this.openedAnyDocument || this.initiallyRunning) return;
     try {
       const quitScript =
         'tell application "Keynote" to if running and (count of documents) is 0 then quit';
-      await new Deno.Command("/usr/bin/osascript", {
-        args: ["-e", quitScript],
-        stdout: "null",
-        stderr: "null",
-      }).output();
+      await runCommand("/usr/bin/osascript", ["-e", quitScript], {
+        stdout: "ignore",
+        stderr: "ignore",
+      });
     } catch {
       // ignore cleanup error
     }
@@ -318,26 +370,26 @@ class KeynoteOracleExporter {
   ): Promise<{ pdfPath: string; cacheHit: boolean }> {
     if (overrideOraclePdf) {
       const absOracle = resolve(overrideOraclePdf);
-      const bytes = await Deno.readFile(absOracle);
+      const bytes = new Uint8Array(await readFile(absOracle));
       if (!isValidPdfBytes(bytes)) {
         throw new Error(`--oracle-pdf is not a valid PDF file: ${absOracle}`);
       }
       return { pdfPath: absOracle, cacheHit: false };
     }
 
-    if (Deno.build.os !== "darwin") {
+    if (process.platform !== "darwin") {
       throw new Error(
         "Keynote.app Oracle export requires macOS. On non-macOS hosts, pass --oracle-pdf <path>.",
       );
     }
 
     const oracleCacheDir = join(this.cacheDir, "oracle");
-    await Deno.mkdir(oracleCacheDir, { recursive: true });
+    await mkdir(oracleCacheDir, { recursive: true });
     const cachedPath = join(oracleCacheDir, `${input.sha256}.pdf`);
 
     if (!this.noCache && (await pathExists(cachedPath))) {
-      const stat = await Deno.stat(cachedPath);
-      if (stat.isFile && stat.size > 0) {
+      const info = await stat(cachedPath);
+      if (info.isFile() && info.size > 0) {
         console.error(`[oracle] cache hit: ${cachedPath}`);
         return { pdfPath: cachedPath, cacheHit: true };
       }
@@ -347,7 +399,7 @@ class KeynoteOracleExporter {
     this.openedAnyDocument = true;
 
     console.error(`[oracle] exporting via Keynote.app: ${input.name}`);
-    const tmpDir = await Deno.makeTempDir({ prefix: "key2pdf_oracle_" });
+    const tmpDir = await mkdtemp(join(tmpdir(), "key2pdf_oracle_"));
     const tmpPdf = join(tmpDir, "oracle.pdf");
     try {
       const out = await this.runOsascriptWithTimeout([
@@ -369,14 +421,14 @@ class KeynoteOracleExporter {
       if (!(await pathExists(tmpPdf))) {
         throw new Error(`Keynote.app export finished without creating PDF: ${tmpPdf}`);
       }
-      const pdfBytes = await Deno.readFile(tmpPdf);
+      const pdfBytes = new Uint8Array(await readFile(tmpPdf));
       if (!isValidPdfBytes(pdfBytes)) {
         throw new Error(`Keynote.app exported invalid PDF bytes: ${tmpPdf}`);
       }
       await copyOrMoveFile(tmpPdf, cachedPath);
       return { pdfPath: cachedPath, cacheHit: false };
     } finally {
-      await Deno.remove(tmpDir, { recursive: true }).catch(() => {});
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 }
@@ -385,6 +437,13 @@ interface BrowserRunResult {
   pdfBytes: Uint8Array;
   consoleErrors: string[];
   pageErrors: string[];
+}
+
+interface PlaywrightModuleLike {
+  chromium: {
+    executablePath(): string;
+    launch(options: { headless: boolean; executablePath: string }): Promise<PlaywrightBrowserLike>;
+  };
 }
 
 interface PlaywrightBrowserLike {
@@ -417,13 +476,9 @@ class PlaywrightKey2PdfRunner {
   async prepare(): Promise<void> {
     if (!this.noBuild) {
       console.error("[build] building dist/key2pdf.bundle.js ...");
-      const cmd = new Deno.Command(Deno.execPath(), {
-        args: ["run", "--allow-read", "--allow-write", join(SCRIPTS_DIR, "build.ts")],
+      const out = await runCommand(process.execPath, ["run", join(SCRIPTS_DIR, "build.ts")], {
         cwd: ROOT_DIR,
-        stdout: "piped",
-        stderr: "piped",
       });
-      const out = await cmd.output();
       if (!out.success) {
         const stderr = new TextDecoder().decode(out.stderr);
         throw new Error(`Bundle build failed:\n${stderr}`);
@@ -433,22 +488,30 @@ class PlaywrightKey2PdfRunner {
     if (!(await pathExists(DIST_BUNDLE_PATH))) {
       throw new Error(`Bundle not found: ${DIST_BUNDLE_PATH}. Run without --no-build.`);
     }
-    this.bundleBytes = await Deno.readFile(DIST_BUNDLE_PATH);
+    this.bundleBytes = toArrayBufferBytes(new Uint8Array(await readFile(DIST_BUNDLE_PATH)));
 
-    const pw = await import("npm:playwright-core@^1.60.0");
+    const pwPkg = "playwright-core";
+    let pw: PlaywrightModuleLike;
+    try {
+      pw = (await import(pwPkg)) as PlaywrightModuleLike;
+    } catch (err) {
+      throw new Error(
+        `playwright-core is required for diff testing. Install it locally (e.g. \`bun add -d playwright-core\`) or provide it in node_modules.\nOriginal error: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
     const execPath = await this.resolveChromiumExecutable(pw.chromium);
     console.error(`[playwright] launching Chromium: ${execPath}`);
     this.browser = await pw.chromium.launch({
       headless: true,
       executablePath: execPath,
-    }) as PlaywrightBrowserLike;
+    });
   }
 
-  private async resolveChromiumExecutable(
-    chromium: { executablePath(): string },
-  ): Promise<string> {
+  private async resolveChromiumExecutable(chromium: { executablePath(): string }): Promise<string> {
     const candidates: string[] = [];
-    const envExec = Deno.env.get("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH");
+    const envExec = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
     if (this.explicitExecutablePath) candidates.push(resolve(this.explicitExecutablePath));
     if (envExec) candidates.push(resolve(envExec));
 
@@ -464,8 +527,8 @@ class PlaywrightKey2PdfRunner {
     }
 
     const browsersRoots = [
-      Deno.env.get("PLAYWRIGHT_BROWSERS_PATH"),
-      Deno.build.os === "darwin"
+      process.env.PLAYWRIGHT_BROWSERS_PATH,
+      process.platform === "darwin"
         ? join(homedir(), "Library", "Caches", "ms-playwright")
         : join(homedir(), ".cache", "ms-playwright"),
     ].filter((x): x is string => Boolean(x));
@@ -473,8 +536,8 @@ class PlaywrightKey2PdfRunner {
     for (const root of browsersRoots) {
       if (!(await pathExists(root))) continue;
       const dirs: { name: string; rev: number; kindRank: number }[] = [];
-      for await (const entry of Deno.readDir(root)) {
-        if (!entry.isDirectory) continue;
+      for (const entry of await readdir(root, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
         const m = /^(chromium|chromium_headless_shell)-(\d+)$/.exec(entry.name);
         if (!m) continue;
         dirs.push({
@@ -503,7 +566,7 @@ class PlaywrightKey2PdfRunner {
     }
 
     throw new Error(
-      "Playwright Chromium executable was not found. Run `deno run -A npm:playwright install chromium` or pass --executable-path <path>.",
+      "Playwright Chromium executable was not found. Run `bunx playwright install chromium` or pass --executable-path <path>.",
     );
   }
 
@@ -516,10 +579,10 @@ class PlaywrightKey2PdfRunner {
     const keyBytes = input.zipBytes;
     let uploadedPdf: Uint8Array | null = null;
 
-    const ac = new AbortController();
-    const server = Deno.serve(
-      { hostname: "127.0.0.1", port: 0, signal: ac.signal, onListen: () => {} },
-      async (req) => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
         const url = new URL(req.url);
         if (req.method === "GET" && url.pathname === "/") {
           return new Response(
@@ -546,10 +609,9 @@ class PlaywrightKey2PdfRunner {
         }
         return new Response("Not Found", { status: 404 });
       },
-    );
+    });
 
-    const addr = server.addr as Deno.NetAddr;
-    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const baseUrl = `http://127.0.0.1:${server.port}`;
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
     const context = await this.browser.newContext();
@@ -568,12 +630,14 @@ class PlaywrightKey2PdfRunner {
 
       await page.goto(baseUrl, { waitUntil: "load" });
       const evalResult = await page.evaluate(async () => {
-        const k2p = (globalThis as Record<string, unknown>).Key2Pdf as {
-          convert?: (
-            bytes: Uint8Array,
-            opts: Record<string, unknown>,
-          ) => Promise<{ ok: boolean; pdfBytes?: Uint8Array<ArrayBuffer>; reason?: string }>;
-        } | undefined;
+        const k2p = (globalThis as Record<string, unknown>).Key2Pdf as
+          | {
+              convert?: (
+                bytes: Uint8Array,
+                opts: Record<string, unknown>,
+              ) => Promise<{ ok: boolean; pdfBytes?: Uint8Array<ArrayBuffer>; reason?: string }>;
+            }
+          | undefined;
         if (!k2p?.convert) {
           return { ok: false, reason: "Key2Pdf.convert is unavailable on window" };
         }
@@ -612,8 +676,7 @@ class PlaywrightKey2PdfRunner {
       return { pdfBytes: uploadedPdf, consoleErrors, pageErrors };
     } finally {
       await context.close().catch(() => {});
-      ac.abort();
-      await server.finished.catch(() => {});
+      server.stop(true);
     }
   }
 
@@ -637,14 +700,14 @@ class SwiftPdfComparator {
     if (this.binaryPath && (await pathExists(this.binaryPath))) {
       return this.binaryPath;
     }
-    if (Deno.build.os !== "darwin") {
+    if (process.platform !== "darwin") {
       throw new Error("pdf_diff.swift requires macOS (PDFKit / CoreGraphics)");
     }
 
-    const swiftBytes = await Deno.readFile(SWIFT_SOURCE_PATH);
+    const swiftBytes = new Uint8Array(await readFile(SWIFT_SOURCE_PATH));
     const hash = (await sha256Hex(swiftBytes)).slice(0, 16);
     const binDir = join(this.cacheDir, "bin");
-    await Deno.mkdir(binDir, { recursive: true });
+    await mkdir(binDir, { recursive: true });
     const binPath = join(binDir, `pdf_diff_${hash}`);
 
     if (await pathExists(binPath)) {
@@ -654,15 +717,10 @@ class SwiftPdfComparator {
 
     console.error(`[swift] compiling ${basename(SWIFT_SOURCE_PATH)} ...`);
     const tmpBin = join(binDir, `pdf_diff_${hash}.tmp_${crypto.randomUUID()}`);
-    const cmd = new Deno.Command("/usr/bin/swiftc", {
-      args: ["-O", SWIFT_SOURCE_PATH, "-o", tmpBin],
-      stdout: "piped",
-      stderr: "piped",
-    });
-    const out = await cmd.output();
+    const out = await runCommand("/usr/bin/swiftc", ["-O", SWIFT_SOURCE_PATH, "-o", tmpBin]);
     if (!out.success) {
       const stderr = new TextDecoder().decode(out.stderr);
-      await Deno.remove(tmpBin).catch(() => {});
+      await rm(tmpBin, { force: true }).catch(() => {});
       throw new Error(`swiftc compilation failed:\n${stderr}`);
     }
     await copyOrMoveFile(tmpBin, binPath);
@@ -677,12 +735,12 @@ class SwiftPdfComparator {
     widthPx: number,
   ): Promise<SwiftDiffOutput> {
     const binPath = await this.ensureBinary();
-    const cmd = new Deno.Command(binPath, {
-      args: [oraclePdfPath, actualPdfPath, pagesOutDir, String(widthPx)],
-      stdout: "piped",
-      stderr: "piped",
-    });
-    const out = await cmd.output();
+    const out = await runCommand(binPath, [
+      oraclePdfPath,
+      actualPdfPath,
+      pagesOutDir,
+      String(widthPx),
+    ]);
     if (!out.success) {
       const stderr = new TextDecoder().decode(out.stderr);
       throw new Error(`pdf_diff execution failed:\n${stderr}`);
@@ -709,19 +767,19 @@ class DiffRunner {
   ): Promise<{ report: DeckDiffReport; reportHtmlPath: string; reportJsonPath: string }> {
     const input = await loadKeyInputData(deckPath);
     const pagesDir = join(outDir, "pages");
-    await Deno.mkdir(pagesDir, { recursive: true });
+    await mkdir(pagesDir, { recursive: true });
 
     const { pdfPath: oracleSrcPdf } = await oracleExporter.resolveOraclePdf(
       input,
       this.opts.oraclePdf,
     );
     const oracleOutPdf = join(outDir, "oracle.pdf");
-    await Deno.copyFile(oracleSrcPdf, oracleOutPdf);
+    await copyFile(oracleSrcPdf, oracleOutPdf);
 
     console.error(`[browser] converting via Key2Pdf: ${input.name}`);
     const actualRes = await browserRunner.convert(input);
     const actualOutPdf = join(outDir, "actual.pdf");
-    await Deno.writeFile(actualOutPdf, actualRes.pdfBytes);
+    await writeFile(actualOutPdf, actualRes.pdfBytes);
 
     console.error(`[diff] comparing PDFs at width=${this.opts.width}px ...`);
     const rawSwiftDiff = await swiftComparator.compare(
@@ -754,8 +812,8 @@ class DiffRunner {
 
     const reportJsonPath = join(outDir, "report.json");
     const reportHtmlPath = join(outDir, "index.html");
-    await Deno.writeTextFile(reportJsonPath, `${JSON.stringify(report, null, 2)}\n`);
-    await Deno.writeTextFile(reportHtmlPath, renderDiffReportHtml(templateHtml, report));
+    await writeFile(reportJsonPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+    await writeFile(reportHtmlPath, renderDiffReportHtml(templateHtml, report), "utf8");
     return { report, reportHtmlPath, reportJsonPath };
   }
 
@@ -785,18 +843,19 @@ class DiffRunner {
     let baselineReport: CorpusDiffReport | DeckDiffReport | undefined;
     if (this.opts.baselinePath) {
       const absBaseline = resolve(this.opts.baselinePath);
-      const raw = await Deno.readTextFile(absBaseline);
+      const raw = await readFile(absBaseline, "utf8");
       baselineReport = JSON.parse(raw) as CorpusDiffReport | DeckDiffReport;
     }
 
-    const isSuiteMode = resolved.hasDirectoryInput ||
+    const isSuiteMode =
+      resolved.hasDirectoryInput ||
       selectedDecks.length > 1 ||
       Boolean(this.opts.baselinePath) ||
       Boolean(this.opts.saveBaselinePath) ||
       this.opts.recursive;
 
-    const templateHtml = await Deno.readTextFile(REPORT_TEMPLATE_PATH);
-    const corpusTemplateHtml = isSuiteMode ? await Deno.readTextFile(CORPUS_TEMPLATE_PATH) : "";
+    const templateHtml = await readFile(REPORT_TEMPLATE_PATH, "utf8");
+    const corpusTemplateHtml = isSuiteMode ? await readFile(CORPUS_TEMPLATE_PATH, "utf8") : "";
 
     const oracleExporter = new KeynoteOracleExporter(
       this.opts.cacheDir,
@@ -826,22 +885,25 @@ class DiffRunner {
           templateHtml,
         );
         console.log(formatTerminalSummary(report, reportHtmlPath));
-        if (this.opts.openReport && Deno.build.os === "darwin") {
-          await new Deno.Command("/usr/bin/open", { args: [reportHtmlPath] }).output();
+        if (this.opts.openReport && process.platform === "darwin") {
+          await runCommand("/usr/bin/open", [reportHtmlPath]);
         }
         return this.opts.strict && !report.passed ? 1 : 0;
       }
 
-      const suiteName = resolved.singleDirName ||
+      const suiteName =
+        resolved.singleDirName ||
         (selectedDecks.length === 1
           ? selectedDecks[0].displayPath
           : `${selectedDecks.length} decks`);
-      const suiteRoot = this.opts.outDir ? resolve(this.opts.outDir) : join(
-        ROOT_DIR,
-        ".diff-report",
-        resolved.singleDirName ? sanitizeSlug(resolved.singleDirName) : "suite",
-      );
-      await Deno.mkdir(suiteRoot, { recursive: true });
+      const suiteRoot = this.opts.outDir
+        ? resolve(this.opts.outDir)
+        : join(
+            ROOT_DIR,
+            ".diff-report",
+            resolved.singleDirName ? sanitizeSlug(resolved.singleDirName) : "suite",
+          );
+      await mkdir(suiteRoot, { recursive: true });
 
       const corpusDecks: CorpusDeckInput[] = [];
       for (const [idx, item] of selectedDecks.entries()) {
@@ -893,22 +955,23 @@ class DiffRunner {
       const corpusJsonText = `${JSON.stringify(corpusReport, null, 2)}\n`;
       const corpusJsonPath = join(suiteRoot, "corpus_report.json");
       const dashboardHtmlPath = join(suiteRoot, "index.html");
-      await Deno.writeTextFile(corpusJsonPath, corpusJsonText);
-      await Deno.writeTextFile(
+      await writeFile(corpusJsonPath, corpusJsonText, "utf8");
+      await writeFile(
         dashboardHtmlPath,
         renderCorpusReportHtml(corpusTemplateHtml, corpusReport),
+        "utf8",
       );
 
       if (this.opts.saveBaselinePath) {
         const absSave = resolve(this.opts.saveBaselinePath);
-        await Deno.mkdir(dirname(absSave), { recursive: true });
-        await Deno.writeTextFile(absSave, corpusJsonText);
+        await mkdir(dirname(absSave), { recursive: true });
+        await writeFile(absSave, corpusJsonText, "utf8");
         console.error(`[baseline] saved: ${absSave}`);
       }
 
       console.log(formatCorpusTerminalSummary(corpusReport, dashboardHtmlPath));
-      if (this.opts.openReport && Deno.build.os === "darwin") {
-        await new Deno.Command("/usr/bin/open", { args: [dashboardHtmlPath] }).output();
+      if (this.opts.openReport && process.platform === "darwin") {
+        await runCommand("/usr/bin/open", [dashboardHtmlPath]);
       }
       return this.opts.strict && !corpusReport.passed ? 1 : 0;
     } finally {
@@ -921,23 +984,23 @@ class DiffRunner {
 if (import.meta.main) {
   let opts: DiffCliOptions;
   try {
-    opts = parseDiffCliArgs(Deno.args);
+    opts = parseDiffCliArgs(process.argv.slice(2));
   } catch (err) {
     console.error(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
     console.error(DIFF_CLI_USAGE);
-    Deno.exit(2);
+    process.exit(2);
   }
 
   if (opts.help || opts.inputs.length === 0) {
     console.log(DIFF_CLI_USAGE);
-    Deno.exit(opts.help ? 0 : 2);
+    process.exit(opts.help ? 0 : 2);
   }
 
   try {
     const code = await new DiffRunner(opts).run();
-    Deno.exit(code);
+    process.exit(code);
   } catch (err) {
     console.error(`diff_keynote failed: ${err instanceof Error ? err.message : String(err)}`);
-    Deno.exit(1);
+    process.exit(1);
   }
 }
