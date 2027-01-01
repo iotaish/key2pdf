@@ -1,5 +1,7 @@
-// tests/pdf_link_regression_test.js — PDF 透明テキスト層の行ブロック分離と URL リンク境界・図形ハイパーリンクの回帰テスト
+// tests/pdf_link_regression_test.ts — PDF 透明テキスト層の行ブロック分離と URL リンク境界・図形ハイパーリンクの回帰テスト
 import assert from "node:assert/strict";
+import { test } from "bun:test";
+import { CanvasRenderer, PdfBuilder, RichKeynoteExtractor } from "../src/index.ts";
 import {
   buildIwaBytes,
   buildKeyContainer,
@@ -7,17 +9,15 @@ import {
   loadRealIworkRuntime,
   makeMinimalPngBytes,
   verifyPdfStructure,
-} from "./iwa_test_harness.js";
-import "./load_key2pdf.js";
+} from "./iwa_test_harness.ts";
 
-const { PdfBuilder, RichKeynoteExtractor, CanvasRenderer } = globalThis.Key2Pdf;
-const ref = (id) => ({ identifier: BigInt(id) });
+const ref = (id: number | bigint) => ({ identifier: BigInt(id) });
 
-function toChars(str, width) {
+function toChars(str: string, width: number) {
   return [...str].map((ch) => ({ ch, width }));
 }
 
-Deno.test("PdfBuilder: 各テキスト行を独立した BT..ET と幅0空白で分離し URL 範囲のみに Link アノテーションを付与する", () => {
+test("PdfBuilder: 各テキスト行を独立した BT..ET と幅0空白で分離し URL 範囲のみに Link アノテーションを付与する", () => {
   const url = "http://localhost:8080/keiyo_add?id=8&code=JE18&name=蘇我駅";
   const page = {
     jpegBytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
@@ -41,11 +41,13 @@ Deno.test("PdfBuilder: 各テキスト行を独立した BT..ET と幅0空白で
       {
         x: 101,
         y: 999,
-        runs: [{
-          fontSize: 48,
-          isMono: false,
-          chars: toChars("仕組み上，両方の書き方を同時に使用できるが，一般的ではない．", 48),
-        }],
+        runs: [
+          {
+            fontSize: 48,
+            isMono: false,
+            chars: toChars("仕組み上，両方の書き方を同時に使用できるが，一般的ではない．", 48),
+          },
+        ],
       },
     ],
   };
@@ -74,7 +76,7 @@ Deno.test("PdfBuilder: 各テキスト行を独立した BT..ET と幅0空白で
   assert.equal(latin1.includes("/Subtype /Link"), true);
 });
 
-Deno.test("PdfBuilder: 異なる文字幅の '/' を含むURLでも TJ 水平補正による分断を発生させない", () => {
+test("PdfBuilder: 異なる文字幅の '/' を含むURLでも TJ 水平補正による分断を発生させない", () => {
   const sampleUrl = "https://example.org/org/repo/HEAD/install.sh";
   const page = {
     jpegBytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
@@ -89,21 +91,25 @@ Deno.test("PdfBuilder: 異なる文字幅の '/' を含むURLでも TJ 水平補
         x: 100,
         y: 120,
         // 先に出現する狭いプロポーショナル '/' (幅 277/1000 em)
-        runs: [{
-          fontSize: 20,
-          isMono: false,
-          chars: toChars("a/b", 10).map((c) => c.ch === "/" ? { ch: "/", width: 5.54 } : c),
-        }],
+        runs: [
+          {
+            fontSize: 20,
+            isMono: false,
+            chars: toChars("a/b", 10).map((c) => (c.ch === "/" ? { ch: "/", width: 5.54 } : c)),
+          },
+        ],
       },
       {
         x: 100,
         y: 220,
         // 後に出現する広い等幅 '/' (幅 600/1000 em) を含む URL
-        runs: [{
-          fontSize: 20,
-          isMono: false,
-          chars: toChars(sampleUrl, 12),
-        }],
+        runs: [
+          {
+            fontSize: 20,
+            isMono: false,
+            chars: toChars(sampleUrl, 12),
+          },
+        ],
       },
     ],
   };
@@ -126,7 +132,7 @@ Deno.test("PdfBuilder: 異なる文字幅の '/' を含むURLでも TJ 水平補
   assert.deepEqual(uriMatches, [sampleUrl]);
 });
 
-Deno.test("RichKeynoteExtractor & CanvasRenderer: TSD.DrawableArchive.hyperlinkUrl (図形・テキストボックス・画像・回転・グループ) を PDF Link アノテーションへ反映する", async () => {
+test("RichKeynoteExtractor & CanvasRenderer: TSD.DrawableArchive.hyperlinkUrl (図形・テキストボックス・画像・回転・グループ) を PDF Link アノテーションへ反映する", async () => {
   const rt = await loadRealIworkRuntime();
   const pngBytes = makeMinimalPngBytes();
   const iwa = buildIwaBytes(rt, [
@@ -134,128 +140,152 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: TSD.DrawableArchive.hyperlinkU
     { id: 2, messages: [{ type: 4, data: { slide: ref(3), isSlideNumberVisible: false } }] },
     {
       id: 3,
-      messages: [{
-        type: 5,
-        data: { drawablesZOrder: [ref(10), ref(11), ref(12), ref(13), ref(14)] },
-      }],
+      messages: [
+        {
+          type: 5,
+          data: { drawablesZOrder: [ref(10), ref(11), ref(12), ref(13), ref(14)] },
+        },
+      ],
     },
     // 10: 図形 (2011) + hyperlinkUrl + 塗りスタイル
     {
       id: 10,
-      messages: [{
-        type: 2011,
-        data: {
-          super: {
+      messages: [
+        {
+          type: 2011,
+          data: {
             super: {
-              geometry: {
-                position: { x: 100, y: 100 },
-                size: { width: 200, height: 100 },
-                angle: 0,
+              super: {
+                geometry: {
+                  position: { x: 100, y: 100 },
+                  size: { width: 200, height: 100 },
+                  angle: 0,
+                },
+                hyperlinkUrl: "https://example.com/shape",
               },
-              hyperlinkUrl: "https://example.com/shape",
+              style: ref(20),
             },
-            style: ref(20),
+            isTextBox: false,
           },
-          isTextBox: false,
         },
-      }],
+      ],
     },
     {
       id: 20,
-      messages: [{
-        type: 2025,
-        data: {
-          super: {
-            shapeProperties: { fill: { color: { r: 0.2, g: 0.4, b: 0.8, a: 1 } } },
+      messages: [
+        {
+          type: 2025,
+          data: {
+            super: {
+              shapeProperties: { fill: { color: { r: 0.2, g: 0.4, b: 0.8, a: 1 } } },
+            },
           },
         },
-      }],
+      ],
     },
     // 11: テキストボックス (2011, isTextBox: true) + hyperlinkUrl (本文に URL なし)
     {
       id: 11,
-      messages: [{
-        type: 2011,
-        data: {
-          super: {
+      messages: [
+        {
+          type: 2011,
+          data: {
             super: {
-              geometry: {
-                position: { x: 400, y: 100 },
-                size: { width: 300, height: 80 },
-                angle: 0,
+              super: {
+                geometry: {
+                  position: { x: 400, y: 100 },
+                  size: { width: 300, height: 80 },
+                  angle: 0,
+                },
+                hyperlinkUrl: "https://example.com/textbox",
               },
-              hyperlinkUrl: "https://example.com/textbox",
             },
+            ownedStorage: ref(21),
+            isTextBox: true,
           },
-          ownedStorage: ref(21),
-          isTextBox: true,
         },
-      }],
+      ],
     },
     { id: 21, messages: [{ type: 2001, data: { text: ["Click Here"] } }] },
     // 12: 画像 (3005) + hyperlinkUrl (TSD.ImageArchive.super === TSD.DrawableArchive)
     {
       id: 12,
-      messages: [{
-        type: 3005,
-        data: {
-          super: {
-            geometry: { position: { x: 100, y: 300 }, size: { width: 240, height: 160 }, angle: 0 },
-            hyperlinkUrl: "https://example.com/image",
+      messages: [
+        {
+          type: 3005,
+          data: {
+            super: {
+              geometry: {
+                position: { x: 100, y: 300 },
+                size: { width: 240, height: 160 },
+                angle: 0,
+              },
+              hyperlinkUrl: "https://example.com/image",
+            },
+            data: ref(901),
           },
-          data: ref(901),
         },
-      }],
+      ],
     },
     // 13: 回転図形 (angle: 45) + hyperlinkUrl
     {
       id: 13,
-      messages: [{
-        type: 2011,
-        data: {
-          super: {
+      messages: [
+        {
+          type: 2011,
+          data: {
             super: {
-              geometry: {
-                position: { x: 500, y: 300 },
-                size: { width: 100, height: 100 },
-                angle: 45,
+              super: {
+                geometry: {
+                  position: { x: 500, y: 300 },
+                  size: { width: 100, height: 100 },
+                  angle: 45,
+                },
+                hyperlinkUrl: "https://example.com/rotated",
               },
-              hyperlinkUrl: "https://example.com/rotated",
+              style: ref(20),
             },
-            style: ref(20),
+            isTextBox: false,
           },
-          isTextBox: false,
         },
-      }],
+      ],
     },
     // 14: グループ (3008) + hyperlinkUrl
     {
       id: 14,
-      messages: [{
-        type: 3008,
-        data: {
-          super: {
-            geometry: { position: { x: 800, y: 200 }, size: { width: 180, height: 120 }, angle: 0 },
-            hyperlinkUrl: "https://example.com/group",
+      messages: [
+        {
+          type: 3008,
+          data: {
+            super: {
+              geometry: {
+                position: { x: 800, y: 200 },
+                size: { width: 180, height: 120 },
+                angle: 0,
+              },
+              hyperlinkUrl: "https://example.com/group",
+            },
+            children: [ref(15)],
           },
-          children: [ref(15)],
         },
-      }],
+      ],
     },
     {
       id: 15,
-      messages: [{
-        type: 2011,
-        data: {
-          super: {
+      messages: [
+        {
+          type: 2011,
+          data: {
             super: {
-              geometry: { position: { x: 0, y: 0 }, size: { width: 180, height: 120 }, angle: 0 },
+              super: {
+                geometry: { position: { x: 0, y: 0 }, size: { width: 180, height: 120 }, angle: 0 },
+              },
+              style: ref(20),
             },
-            style: ref(20),
+            isTextBox: false,
           },
-          isTextBox: false,
         },
-      }],
+      ],
     },
   ]);
 
@@ -269,10 +299,12 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: TSD.DrawableArchive.hyperlinkU
   const prevCreateImageBitmap = globalThis.createImageBitmap;
   const { SpyCanvas } = createSpyCanvasClass();
   globalThis.OffscreenCanvas = SpyCanvas;
-  globalThis.createImageBitmap = () => Promise.resolve({ width: 1, height: 1, close() {} });
+  globalThis.createImageBitmap = (() =>
+    Promise.resolve({ width: 1, height: 1, close() {} })) as unknown as typeof createImageBitmap;
   try {
     const res = await CanvasRenderer.renderDocumentToPdf(doc, { keyBytes });
     assert.equal(res.ok, true);
+    assert.ok(res.pdfBytes);
     verifyPdfStructure(res.pdfBytes);
     const latin1 = new TextDecoder("latin1").decode(res.pdfBytes);
     const annotMatches = [
@@ -296,6 +328,7 @@ Deno.test("RichKeynoteExtractor & CanvasRenderer: TSD.DrawableArchive.hyperlinkU
     assert.deepEqual(byUri.get("https://example.com/group"), [400, 380, 490, 440]);
     // 回転 45 度の 100x100 ボックス (pt 上で 50x50) は外接矩形が 50*sqrt(2) ≈ 70.71 幅になる
     const rotRect = byUri.get("https://example.com/rotated");
+    assert.ok(rotRect);
     assert.ok(rotRect[2] - rotRect[0] > 70 && rotRect[2] - rotRect[0] < 72);
     assert.ok(rotRect[3] - rotRect[1] > 70 && rotRect[3] - rotRect[1] < 72);
   } finally {

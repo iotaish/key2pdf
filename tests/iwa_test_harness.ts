@@ -1,16 +1,38 @@
-// tests/iwa_test_harness.js — 実 .iwa / .key バイナリ合成・実バンドルロード・PDF 自己検証ハーネス
+// tests/iwa_test_harness.ts — 実 .iwa / .key バイナリ合成・実バンドルロード・PDF 自己検証ハーネス
 
-let cachedRuntimePromise = null;
+import { readFile } from "node:fs/promises";
+import type {
+  IwaData,
+  IworkObjectEntry,
+  IworkObjectMap,
+  IworkParserGlobal,
+  IworkRawDecodeResult,
+  SceneItem,
+} from "../src/types.ts";
+
+// biome-ignore lint/suspicious/noExplicitAny: Dynamic test harness wrapping generated protobuf runtime schemas
+type AnyProto = any;
+
+export interface RealIworkRuntime {
+  parser: IworkParserGlobal & { __decodeRaw: NonNullable<IworkParserGlobal["__decodeRaw"]> };
+  KeynoteArchives: Record<number, AnyProto>;
+  TSPArchiveMessages: Record<string, AnyProto>;
+  TSCHArchives: Record<string, AnyProto>;
+  JSZip: AnyProto;
+  deflateRaw: AnyProto;
+}
+
+let cachedRuntimePromise: Promise<RealIworkRuntime> | null = null;
 
 /**
  * vendor/iwork_parser_base.js へ scripts/build.ts と同等の __decodeRaw フックおよび
  * テスト用 Protobuf スキーマフックを注入して読み込む
  */
-export function loadRealIworkRuntime() {
+export function loadRealIworkRuntime(): Promise<RealIworkRuntime> {
   if (cachedRuntimePromise) return cachedRuntimePromise;
   cachedRuntimePromise = (async () => {
     const vendorUrl = new URL("../vendor/iwork_parser_base.js", import.meta.url);
-    const baseCode = await Deno.readTextFile(vendorUrl);
+    const baseCode = await readFile(vendorUrl, "utf8");
     const marker = "return zs(G7);})();";
     const markerIdx = baseCode.lastIndexOf(marker);
     if (markerIdx < 0) {
@@ -31,7 +53,8 @@ export function loadRealIworkRuntime() {
       URL.revokeObjectURL(blobUrl);
     }
 
-    const parser = globalThis.ManabaExtIworkParser;
+    const parser = globalThis.ManabaExtIworkParser as
+      (RealIworkRuntime["parser"] & { __testProto?: Omit<RealIworkRuntime, "parser"> }) | undefined;
     if (!parser?.__decodeRaw || !parser?.__testProto) {
       throw new Error("Failed to initialize real ManabaExtIworkParser test runtime");
     }
@@ -45,15 +68,13 @@ export function loadRealIworkRuntime() {
 
 /**
  * Unsigned LEB128 varint エンコード
- * @param {number} value
- * @returns {Uint8Array}
  */
-export function encodeVarint(value) {
+export function encodeVarint(value: number): Uint8Array {
   let n = Math.floor(Number(value));
   if (!Number.isFinite(n) || n < 0) {
     throw new RangeError(`encodeVarint requires non-negative number, got ${value}`);
   }
-  const out = [];
+  const out: number[] = [];
   while (n >= 0x80) {
     out.push((n & 0x7f) | 0x80);
     n = Math.floor(n / 128);
@@ -64,10 +85,8 @@ export function encodeVarint(value) {
 
 /**
  * 複数 Uint8Array を連結する
- * @param {Array<Uint8Array>} chunks
- * @returns {Uint8Array}
  */
-export function concatBytes(chunks) {
+export function concatBytes(chunks: Uint8Array[]): Uint8Array {
   const total = chunks.reduce((sum, c) => sum + c.length, 0);
   const out = new Uint8Array(total);
   let offset = 0;
@@ -78,21 +97,24 @@ export function concatBytes(chunks) {
   return out;
 }
 
+export interface SnappyOptions {
+  maxChunkBytes?: number;
+  useBackrefs?: boolean;
+  chunkType?: number;
+}
+
 /**
  * Snappy 生ブロックエンコーダ（リテラル + 4バイト一致時の copy-1 / copy-2 バックリファレンス対応）
- * @param {Uint8Array} raw
- * @param {{ useBackrefs?: boolean }} [options]
- * @returns {Uint8Array}
  */
-export function encodeSnappyBlock(raw, options = {}) {
+export function encodeSnappyBlock(raw: Uint8Array, options: SnappyOptions = {}): Uint8Array {
   const useBackrefs = options.useBackrefs !== false;
-  const parts = [encodeVarint(raw.length)];
+  const parts: Uint8Array[] = [encodeVarint(raw.length)];
   const len = raw.length;
   let i = 0;
   let litStart = 0;
-  const seen = new Map();
+  const seen = new Map<number, number>();
 
-  const flushLiterals = (end) => {
+  const flushLiterals = (end: number): void => {
     while (litStart < end) {
       const runLen = Math.min(end - litStart, 65536);
       if (runLen <= 60) {
@@ -147,14 +169,14 @@ export function encodeSnappyBlock(raw, options = {}) {
 
 /**
  * 非圧縮バイト列を iWork Snappy フレーム列（1フレーム最大 maxChunkBytes）へ変換する
- * @param {Uint8Array} rawStream
- * @param {{ maxChunkBytes?: number, useBackrefs?: boolean, chunkType?: number }} [options]
- * @returns {Uint8Array}
  */
-export function buildSnappyFramedIwa(rawStream, options = {}) {
+export function buildSnappyFramedIwa(
+  rawStream: Uint8Array,
+  options: SnappyOptions = {},
+): Uint8Array {
   const maxChunkBytes = options.maxChunkBytes || 65536;
   const chunkType = options.chunkType ?? 0x00;
-  const frames = [];
+  const frames: Uint8Array[] = [];
   if (rawStream.length === 0) {
     const emptyBlock = encodeSnappyBlock(new Uint8Array(0), options);
     frames.push(
@@ -184,20 +206,31 @@ export function buildSnappyFramedIwa(rawStream, options = {}) {
   return concatBytes(frames);
 }
 
+export interface IwaMessageSpec {
+  type: number;
+  data?: IwaData;
+  binary?: Uint8Array;
+}
+
+export interface IwaObjectSpec {
+  id: number | bigint;
+  messages: IwaMessageSpec[];
+}
+
 /**
  * 1 オブジェクト (identifier + 複数メッセージ) を IWA バイナリレコードへシリアライズする
- * @param {object} TSPArchiveMessages
- * @param {object} KeynoteArchives
- * @param {number | bigint} identifier
- * @param {Array<{ type: number, data?: object, binary?: Uint8Array }>} messages
- * @returns {Uint8Array}
  */
-export function encodeIwaObjectRecord(TSPArchiveMessages, KeynoteArchives, identifier, messages) {
-  const payloads = [];
-  const messageInfos = [];
+export function encodeIwaObjectRecord(
+  TSPArchiveMessages: Record<string, AnyProto>,
+  KeynoteArchives: Record<number, AnyProto>,
+  identifier: number | bigint,
+  messages: IwaMessageSpec[],
+): Uint8Array {
+  const payloads: Uint8Array[] = [];
+  const messageInfos: Array<{ type: number; version: number[]; length: number }> = [];
 
   for (const m of messages) {
-    let bin;
+    let bin: Uint8Array;
     if (m.binary instanceof Uint8Array) {
       bin = m.binary;
     } else {
@@ -225,35 +258,37 @@ export function encodeIwaObjectRecord(TSPArchiveMessages, KeynoteArchives, ident
 
 /**
  * オブジェクトレコード列から .iwa バイト列を構築する
- * @param {object} runtime
- * @param {Array<{ id: number | bigint, messages: Array<{ type: number, data?: object, binary?: Uint8Array }> }>} objects
- * @param {object} [snappyOptions]
- * @returns {Uint8Array}
  */
-export function buildIwaBytes(runtime, objects, snappyOptions = {}) {
+export function buildIwaBytes(
+  runtime: RealIworkRuntime,
+  objects: IwaObjectSpec[],
+  snappyOptions: SnappyOptions = {},
+): Uint8Array {
   const rawRecords = objects.map((obj) =>
     encodeIwaObjectRecord(
       runtime.TSPArchiveMessages,
       runtime.KeynoteArchives,
       obj.id,
       obj.messages,
-    )
+    ),
   );
   return buildSnappyFramedIwa(concatBytes(rawRecords), snappyOptions);
 }
 
+export interface KeyContainerSpec {
+  iwaFiles?: Record<string, Uint8Array>;
+  extraFiles?: Record<string, Uint8Array | string>;
+  useIndexZip?: boolean;
+  compression?: "STORE" | "DEFLATE";
+}
+
 /**
  * .iwa ファイル群および Data/・QuickLook/ 等を本物の .key ZIP コンテナに梱包する
- * @param {object} runtime
- * @param {{
- *   iwaFiles?: Record<string, Uint8Array>,
- *   extraFiles?: Record<string, Uint8Array | string>,
- *   useIndexZip?: boolean,
- *   compression?: "STORE" | "DEFLATE"
- * }} spec
- * @returns {Promise<Uint8Array>}
  */
-export async function buildKeyContainer(runtime, spec = {}) {
+export async function buildKeyContainer(
+  runtime: RealIworkRuntime,
+  spec: KeyContainerSpec = {},
+): Promise<Uint8Array> {
   const { JSZip } = runtime;
   const compression = spec.compression || "DEFLATE";
   const zip = new JSZip();
@@ -281,14 +316,21 @@ export async function buildKeyContainer(runtime, spec = {}) {
   return await zip.generateAsync({ type: "uint8array", compression });
 }
 
+export interface ChartDrawableSpec {
+  chartType?: number;
+  categories: string[];
+  series: Array<{ name?: string; values: number[] }>;
+  chartExtra?: IwaData;
+  drawableData?: IwaData;
+}
+
 /**
  * TSCH.ChartDrawableArchive (type 5021) 用の unknown field #10000 バイナリを組み立てる
- * (vendor E7/P7 が期待する length-prefixed ChartArchive 埋め込み形式)
- * @param {object} runtime
- * @param {{ chartType?: number, categories: string[], series: Array<{ name?: string, values: number[] }> }} spec
- * @returns {Uint8Array}
  */
-export function encodeChartDrawableBinary(runtime, spec) {
+export function encodeChartDrawableBinary(
+  runtime: RealIworkRuntime,
+  spec: ChartDrawableSpec,
+): Uint8Array {
   const { KeynoteArchives, TSCHArchives } = runtime;
   const chartMsg = TSCHArchives.ChartArchive.create({
     chartType: spec.chartType ?? 1,
@@ -299,12 +341,9 @@ export function encodeChartDrawableBinary(runtime, spec) {
         value: s.values.map((v) => ({ numericValue: Number(v) })),
       })),
     },
-    // 実スキーマの追加フィールド (legendFrame #3 / 各種 style 参照 #9-#19) をそのまま埋め込む
     ...(spec.chartExtra || {}),
   });
   const chartBytes = TSCHArchives.ChartArchive.toBinary(chartMsg);
-  // Protobuf field #10000, wireType 2 (length-delimited): tag = (10000 << 3) | 2 = 80002
-  // @protobuf-ts UnknownFieldHandler は length varint ごと t.data に保持するため 1 重の length-delimited で良い
   const unknownField = concatBytes([
     encodeVarint((10000 << 3) | 2),
     encodeVarint(chartBytes.length),
@@ -315,12 +354,7 @@ export function encodeChartDrawableBinary(runtime, spec) {
   return concatBytes([baseBytes, unknownField]);
 }
 
-/**
- * 数値用 IEEE 754 decimal128 (BID 形式、vendor I7 互換) エンコーダ
- * @param {number} intValue
- * @returns {Uint8Array}
- */
-function encodeSimpleDecimal128(intValue) {
+function encodeSimpleDecimal128(intValue: number): Uint8Array {
   const buf = new Uint8Array(16);
   const neg = intValue < 0;
   let mag = Math.abs(Math.trunc(intValue));
@@ -334,13 +368,23 @@ function encodeSimpleDecimal128(intValue) {
   return buf;
 }
 
+export type TstCellSpec =
+  | { kind: "string"; stringId: number }
+  | { kind: "number"; value: number }
+  | { kind: "duration"; seconds: number }
+  | { kind: "boolean"; value: boolean }
+  | { kind: "date"; seconds: number }
+  | { kind: "richText"; richTextId: number }
+  | null;
+
 /**
  * TST.TileRowInfo (version 5) 用の cellStorageBuffer と cellOffsets を生成する
- * @param {Array<{ kind: "string", stringId: number } | { kind: "number", value: number } | { kind: "duration", seconds: number } | { kind: "boolean", value: boolean } | null>} cells
- * @returns {{ cellStorageBuffer: Uint8Array, cellOffsets: Uint8Array }}
  */
-export function encodeTstTileRowCells(cells) {
-  const chunks = [];
+export function encodeTstTileRowCells(cells: TstCellSpec[]): {
+  cellStorageBuffer: Uint8Array;
+  cellOffsets: Uint8Array;
+} {
+  const chunks: Uint8Array[] = [];
   const offsets = new Uint16Array(cells.length);
   let cursor = 0;
 
@@ -351,27 +395,27 @@ export function encodeTstTileRowCells(cells) {
       continue;
     }
     offsets[col] = cursor;
-    let rec;
+    let rec: Uint8Array;
     if (cell.kind === "string") {
       rec = new Uint8Array(16);
       const dv = new DataView(rec.buffer);
       rec[0] = 5;
       rec[1] = 3;
-      dv.setUint32(8, 8, true); // t & 8 => stringId
+      dv.setUint32(8, 8, true);
       dv.setUint32(12, cell.stringId >>> 0, true);
     } else if (cell.kind === "number") {
       rec = new Uint8Array(28);
       const dv = new DataView(rec.buffer);
       rec[0] = 5;
       rec[1] = 2;
-      dv.setUint32(8, 1, true); // t & 1 => decimal128
+      dv.setUint32(8, 1, true);
       rec.set(encodeSimpleDecimal128(cell.value), 12);
     } else if (cell.kind === "duration") {
       rec = new Uint8Array(20);
       const dv = new DataView(rec.buffer);
       rec[0] = 5;
       rec[1] = 7;
-      dv.setUint32(8, 2, true); // t & 2 => float64
+      dv.setUint32(8, 2, true);
       dv.setFloat64(12, Number(cell.seconds), true);
     } else if (cell.kind === "boolean") {
       rec = new Uint8Array(20);
@@ -392,10 +436,11 @@ export function encodeTstTileRowCells(cells) {
       const dv = new DataView(rec.buffer);
       rec[0] = 5;
       rec[1] = 9;
-      dv.setUint32(8, 8, true); // t & 8 => richTextId
+      dv.setUint32(8, 8, true);
       dv.setUint32(12, cell.richTextId >>> 0, true);
     } else {
-      throw new Error(`Unsupported cell kind: ${cell.kind}`);
+      const unreachable: never = cell;
+      throw new Error(`Unsupported cell kind: ${String((unreachable as { kind?: unknown }).kind)}`);
     }
     chunks.push(rec);
     cursor += rec.length;
@@ -409,88 +454,29 @@ export function encodeTstTileRowCells(cells) {
 
 /**
  * 1x1 の最小有効 PNG バイト列を返す
- * @returns {Uint8Array}
  */
-export function makeMinimalPngBytes() {
+export function makeMinimalPngBytes(): Uint8Array {
   return new Uint8Array([
-    0x89,
-    0x50,
-    0x4e,
-    0x47,
-    0x0d,
-    0x0a,
-    0x1a,
-    0x0a,
-    0x00,
-    0x00,
-    0x00,
-    0x0d,
-    0x49,
-    0x48,
-    0x44,
-    0x52,
-    0x00,
-    0x00,
-    0x00,
-    0x01,
-    0x00,
-    0x00,
-    0x00,
-    0x01,
-    0x08,
-    0x06,
-    0x00,
-    0x00,
-    0x00,
-    0x1f,
-    0x15,
-    0xc4,
-    0x89,
-    0x00,
-    0x00,
-    0x00,
-    0x0d,
-    0x49,
-    0x44,
-    0x41,
-    0x54,
-    0x78,
-    0x9c,
-    0x63,
-    0x60,
-    0x60,
-    0x60,
-    0x00,
-    0x00,
-    0x00,
-    0x05,
-    0x00,
-    0x01,
-    0xa5,
-    0xf6,
-    0x45,
-    0x40,
-    0x00,
-    0x00,
-    0x00,
-    0x00,
-    0x49,
-    0x45,
-    0x4e,
-    0x44,
-    0xae,
-    0x42,
-    0x60,
-    0x82,
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x60, 0x60, 0x00,
+    0x00, 0x00, 0x05, 0x00, 0x01, 0xa5, 0xf6, 0x45, 0x40, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+    0x44, 0xae, 0x42, 0x60, 0x82,
   ]);
 }
 
+export interface PdfStructureInfo {
+  pageCount: number;
+  objectCount: number;
+  hasTextLayer: boolean;
+  tmLines: Array<{ x: number; y: number }>;
+  toUnicodeCount: number;
+}
+
 /**
- * 生成された PDF 1.4 バイト列の構造整合性（ヘッダ・xref・オフセット・stream長・ToUnicode・CIDToGIDMap）を自己検証する
- * @param {Uint8Array} pdfBytes
- * @returns {{ pageCount: number, objectCount: number, hasTextLayer: boolean, tmLines: Array<{ x: number, y: number }>, toUnicodeCount: number }}
+ * 生成された PDF 1.4 バイト列の構造整合性を自己検証する
  */
-export function verifyPdfStructure(pdfBytes) {
+export function verifyPdfStructure(pdfBytes: Uint8Array | undefined): PdfStructureInfo {
   if (!(pdfBytes instanceof Uint8Array) || pdfBytes.length < 32) {
     throw new Error("PDF bytes too short");
   }
@@ -516,12 +502,14 @@ export function verifyPdfStructure(pdfBytes) {
     throw new Error("Malformed xref header");
   }
   const objectCount = Number(xrefHeaderMatch[1]);
-  const xrefLines = latin1.slice(xrefOffset).split("\n").slice(2, 2 + objectCount);
+  const xrefLines = latin1
+    .slice(xrefOffset)
+    .split("\n")
+    .slice(2, 2 + objectCount);
   if (xrefLines.length !== objectCount) {
     throw new Error(`Expected ${objectCount} xref entries, got ${xrefLines.length}`);
   }
 
-  // 各オブジェクトの実バイト位置と xref オフセットの一致を検証
   for (let id = 1; id < objectCount; id++) {
     const line = xrefLines[id];
     const m = line.match(/^(\d{10}) 00000 n $/);
@@ -535,18 +523,17 @@ export function verifyPdfStructure(pdfBytes) {
     }
   }
 
-  // /Pages /Count 検証
   const pagesCountMatch = latin1.match(/\/Type \/Pages \/Kids \[[^\]]+\] \/Count (\d+)/);
   if (!pagesCountMatch) {
     throw new Error("Missing /Pages /Count dictionary");
   }
   const pageCount = Number(pagesCountMatch[1]);
 
-  // すべての stream 辞書の /Length が実際のバイト長と一致するか検証
   const streamRe = /\/Length (\d+)(?:\s+\/Length1 (\d+))?\s*>>\nstream\n/g;
-  let sm;
   let streamCount = 0;
-  while ((sm = streamRe.exec(latin1)) !== null) {
+  while (true) {
+    const sm = streamRe.exec(latin1);
+    if (sm === null) break;
     streamCount++;
     const declaredLen = Number(sm[1]);
     const bodyStart = sm.index + sm[0].length;
@@ -564,10 +551,11 @@ export function verifyPdfStructure(pdfBytes) {
   }
 
   const hasTextLayer = latin1.includes("\n3 Tr\n");
-  const tmLines = [];
+  const tmLines: Array<{ x: number; y: number }> = [];
   const tmRe = /1 0 0 1 (-?[\d.]+) (-?[\d.]+) Tm\n/g;
-  let tm;
-  while ((tm = tmRe.exec(latin1)) !== null) {
+  while (true) {
+    const tm = tmRe.exec(latin1);
+    if (tm === null) break;
     tmLines.push({ x: Number(tm[1]), y: Number(tm[2]) });
   }
 
@@ -586,21 +574,32 @@ export function verifyPdfStructure(pdfBytes) {
   };
 }
 
+export interface SpyOp {
+  type: string;
+  [key: string]: AnyProto;
+}
+
 /**
  * 描画コマンド・フォントメトリクスを記録する SpyCanvas ファクトリ
  */
-export function createSpyCanvasClass(options = {}) {
-  const ops = [];
+export function createSpyCanvasClass(options: { fixedCharWidth?: number } = {}): {
+  SpyCanvas: new (width: number, height: number) => AnyProto;
+  ops: SpyOp[];
+} {
+  const ops: SpyOp[] = [];
   const fixedCharW = Number(options?.fixedCharWidth);
   const useFixedCharW = Number.isFinite(fixedCharW) && fixedCharW > 0;
   class SpyCanvas {
-    constructor(width, height) {
+    width: number;
+    height: number;
+
+    constructor(width: number, height: number) {
       this.width = width;
       this.height = height;
     }
 
-    getContext() {
-      const ctx = {
+    getContext(): AnyProto {
+      const ctx: AnyProto = {
         fillStyle: "#000000",
         strokeStyle: "#000000",
         lineWidth: 1,
@@ -616,34 +615,41 @@ export function createSpyCanvasClass(options = {}) {
         globalAlpha: 1,
         save() {},
         restore() {},
-        scale(sx, sy) {
+        scale(sx: number, sy: number) {
           ops.push({ type: "scale", sx, sy });
         },
-        translate(x, y) {
+        translate(x: number, y: number) {
           ops.push({ type: "translate", x, y });
         },
-        rotate(rad) {
+        rotate(rad: number) {
           ops.push({ type: "rotate", rad });
         },
-        setLineDash(dash) {
+        setLineDash(dash: number[]) {
           ops.push({ type: "setLineDash", dash: [...(dash || [])] });
         },
         beginPath() {},
         closePath() {},
-        moveTo(x, y) {
+        moveTo(x: number, y: number) {
           ops.push({ type: "moveTo", x, y });
         },
-        lineTo(x, y) {
+        lineTo(x: number, y: number) {
           ops.push({ type: "lineTo", x, y });
         },
-        quadraticCurveTo(cpx, cpy, x, y) {
+        quadraticCurveTo(cpx: number, cpy: number, x: number, y: number) {
           ops.push({ type: "quadraticCurveTo", cpx, cpy, x, y });
         },
-        bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y) {
+        bezierCurveTo(
+          cp1x: number,
+          cp1y: number,
+          cp2x: number,
+          cp2y: number,
+          x: number,
+          y: number,
+        ) {
           ops.push({ type: "bezierCurveTo", cp1x, cp1y, cp2x, cp2y, x, y });
         },
-        createLinearGradient(x0, y0, x1, y1) {
-          const stops = [];
+        createLinearGradient(x0: number, y0: number, x1: number, y1: number) {
+          const stops: Array<{ offset: number; color: string }> = [];
           const grad = {
             _type: "linear",
             x0,
@@ -651,15 +657,22 @@ export function createSpyCanvasClass(options = {}) {
             x1,
             y1,
             stops,
-            addColorStop(offset, color) {
+            addColorStop(offset: number, color: string) {
               stops.push({ offset, color });
             },
           };
           ops.push({ type: "createLinearGradient", x0, y0, x1, y1 });
           return grad;
         },
-        createRadialGradient(x0, y0, r0, x1, y1, r1) {
-          const stops = [];
+        createRadialGradient(
+          x0: number,
+          y0: number,
+          r0: number,
+          x1: number,
+          y1: number,
+          r1: number,
+        ) {
+          const stops: Array<{ offset: number; color: string }> = [];
           const grad = {
             _type: "radial",
             x0,
@@ -669,20 +682,20 @@ export function createSpyCanvasClass(options = {}) {
             y1,
             r1,
             stops,
-            addColorStop(offset, color) {
+            addColorStop(offset: number, color: string) {
               stops.push({ offset, color });
             },
           };
           ops.push({ type: "createRadialGradient", x0, y0, r0, x1, y1, r1 });
           return grad;
         },
-        rect(x, y, w, h) {
+        rect(x: number, y: number, w: number, h: number) {
           ops.push({ type: "rect", x, y, w, h });
         },
-        arc(x, y, r, s, e) {
+        arc(x: number, y: number, r: number, s: number, e: number) {
           ops.push({ type: "arc", x, y, r, s, e });
         },
-        ellipse(x, y, rx, ry, rot, s, e) {
+        ellipse(x: number, y: number, rx: number, ry: number, rot: number, s: number, e: number) {
           ops.push({ type: "ellipse", x, y, rx, ry, rot, s, e });
         },
         clip() {
@@ -705,7 +718,7 @@ export function createSpyCanvasClass(options = {}) {
             globalAlpha: ctx.globalAlpha,
           });
         },
-        fillRect(x, y, w, h) {
+        fillRect(x: number, y: number, w: number, h: number) {
           ops.push({
             type: "fillRect",
             x,
@@ -716,7 +729,7 @@ export function createSpyCanvasClass(options = {}) {
             globalAlpha: ctx.globalAlpha,
           });
         },
-        strokeRect(x, y, w, h) {
+        strokeRect(x: number, y: number, w: number, h: number) {
           ops.push({
             type: "strokeRect",
             x,
@@ -732,7 +745,7 @@ export function createSpyCanvasClass(options = {}) {
             globalAlpha: ctx.globalAlpha,
           });
         },
-        drawImage(_img, x, y, w, h) {
+        drawImage(_img: unknown, x: number, y: number, w: number, h: number) {
           ops.push({
             type: "drawImage",
             x,
@@ -744,7 +757,7 @@ export function createSpyCanvasClass(options = {}) {
             globalAlpha: ctx.globalAlpha,
           });
         },
-        fillText(text, x, y) {
+        fillText(text: string, x: number, y: number) {
           ops.push({
             type: "fillText",
             text,
@@ -758,7 +771,7 @@ export function createSpyCanvasClass(options = {}) {
             globalAlpha: ctx.globalAlpha,
           });
         },
-        strokeText(text, x, y) {
+        strokeText(text: string, x: number, y: number) {
           ops.push({
             type: "strokeText",
             text,
@@ -771,7 +784,7 @@ export function createSpyCanvasClass(options = {}) {
             globalAlpha: ctx.globalAlpha,
           });
         },
-        measureText(text) {
+        measureText(text: string) {
           const fsMatch = String(ctx.font || "").match(/(\d+(?:\.\d+)?)px/);
           const fs = fsMatch ? Number(fsMatch[1]) : 16;
           const isTop = ctx.textBaseline === "top";
@@ -787,10 +800,73 @@ export function createSpyCanvasClass(options = {}) {
       return ctx;
     }
 
-    convertToBlob() {
+    convertToBlob(): Promise<Blob> {
       const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
       return Promise.resolve(new Blob([fakeJpeg], { type: "image/jpeg" }));
     }
   }
   return { SpyCanvas, ops };
+}
+
+export type SceneItemByKind<K extends SceneItem["kind"]> = Extract<SceneItem, { kind: K }>;
+
+/**
+ * シーン項目配列から指定 kind（および任意条件）に一致する要素を取得し、見つからなければ例外を送出する
+ */
+export function requireItem<K extends SceneItem["kind"]>(
+  items: SceneItem[],
+  kind: K,
+  predicate?: (item: SceneItemByKind<K>) => boolean,
+): SceneItemByKind<K> {
+  const found = items.find(
+    (it): it is SceneItemByKind<K> =>
+      it.kind === kind && (!predicate || predicate(it as SceneItemByKind<K>)),
+  );
+  if (!found) {
+    throw new Error(`Expected scene item of kind "${kind}"`);
+  }
+  return found;
+}
+
+/**
+ * null / undefined でないことを検証して値を返すテストヘルパー
+ */
+export function requireValue<T>(value: T | null | undefined, label = "value"): T {
+  if (value === null || value === undefined) {
+    throw new Error(`Expected ${label} to be defined`);
+  }
+  return value;
+}
+
+/**
+ * モック IWA オブジェクトマップを構築するテストヘルパー
+ */
+export function createMockObjects(entries: Array<[string, IworkObjectEntry]>): IworkObjectMap {
+  return new Map<string, IworkObjectEntry>(entries);
+}
+
+/**
+ * テスト用 ManabaExtIworkParser モックを構築する
+ */
+export function createMockParser(
+  objects: IworkObjectMap,
+  overrides: Partial<Omit<IworkRawDecodeResult, "objects">> = {},
+): IworkParserGlobal {
+  return {
+    __decodeRaw: () =>
+      Promise.resolve({
+        zip: overrides.zip ?? { files: {}, file: () => null },
+        limits: overrides.limits ?? {},
+        objects,
+        decodedMessages: overrides.decodedMessages ?? objects.size,
+        skippedFrames: overrides.skippedFrames ?? 0,
+        helpers: overrides.helpers ?? {
+          findDataFile: () => null,
+          readZipBytes: () => Promise.resolve(new Uint8Array()),
+          detectMime: () => "application/octet-stream",
+          parseChart: () => null,
+          parseTableRows: () => [],
+        },
+      }),
+  };
 }

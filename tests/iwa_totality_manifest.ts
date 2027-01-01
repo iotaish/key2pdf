@@ -1,4 +1,4 @@
-// tests/iwa_totality_manifest.js — KeynoteArchives (629型) の仕様全域分類マニフェスト
+// tests/iwa_totality_manifest.ts — KeynoteArchives (629型) の仕様全域分類マニフェスト
 
 /**
  * RichKeynoteExtractor / CanvasRenderer が描画またはレイアウト構築に直接使用する型
@@ -292,10 +292,8 @@ export const UNSUPPORTED_VISUAL_TYPES = new Set([
 
 /**
  * コマンド・選択状態・トランスフォーマ専用型の判定
- * @param {string} typeName
- * @returns {boolean}
  */
-export function isCommandOrSelectionTypeName(typeName) {
+export function isCommandOrSelectionTypeName(typeName: string): boolean {
   return (
     typeName.startsWith("Command") ||
     typeName.includes("CommandArchive") ||

@@ -1,5 +1,7 @@
 // tests/diff_keynote_test.ts — Differential Testing 純粋ロジックとレポートテンプレート規約の単体テスト
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "bun:test";
 import {
   assignUniqueDeckSlugs,
   compareCorpusWithBaseline,
@@ -29,7 +31,7 @@ function makeSide(overrides: Partial<SwiftPageSide> = {}): SwiftPageSide {
   };
 }
 
-Deno.test("parseDiffCliArgs: 複数入力・全フラグ・デフォルト値・異常値エラーを正しく処理する", () => {
+test("parseDiffCliArgs: 複数入力・全フラグ・デフォルト値・異常値エラーを正しく処理する", () => {
   const defaults = parseDiffCliArgs(["slides/a.key", "slides/b.key"]);
   assert.deepEqual(defaults.inputs, ["slides/a.key", "slides/b.key"]);
   assert.equal(defaults.cacheDir, ".diff-cache");
@@ -76,7 +78,7 @@ Deno.test("parseDiffCliArgs: 複数入力・全フラグ・デフォルト値・
   assert.throws(() => parseDiffCliArgs(["--out"]), /requires a value/);
 });
 
-Deno.test("compareUrlSets: パーセントエンコード同一視・S7型日本語過連結・欠落/余剰を正確に検出する", () => {
+test("compareUrlSets: パーセントエンコード同一視・S7型日本語過連結・欠落/余剰を正確に検出する", () => {
   const decodedUrl = "http://localhost:8080/keiyo_add?id=8&code=JE18&name=蘇我駅";
   const encodedUrl =
     "http://localhost:8080/keiyo_add?id=8&code=JE18&name=%E8%98%87%E6%88%91%E9%A7%85";
@@ -97,8 +99,7 @@ Deno.test("compareUrlSets: パーセントエンコード同一視・S7型日本
   assert.equal(matchedRes.overConcatenated.length, 0);
 
   // 過連結ケース（S7 相当: URL の後ろに後続テキストが結合）
-  const badToken =
-    `${decodedUrl}パラメータ仕組み上，両方の書き方を同時に使用できるが，一般的ではない`;
+  const badToken = `${decodedUrl}パラメータ仕組み上，両方の書き方を同時に使用できるが，一般的ではない`;
   const overRes = compareUrlSets(
     makeSide({ detectedLinks: [decodedUrl] }),
     makeSide({
@@ -123,7 +124,7 @@ Deno.test("compareUrlSets: パーセントエンコード同一視・S7型日本
   assert.deepEqual(diffRes.onlyInActual, ["https://example.com/b"]);
 });
 
-Deno.test("comparePageTexts: NFKC正規化・日本語2-gramリコールと欠落サンプルを算出する", () => {
+test("comparePageTexts: NFKC正規化・日本語2-gramリコールと欠落サンプルを算出する", () => {
   const same = comparePageTexts("ＡＰＩ設計　2026年\nGET /items", "API設計 2026年 GET /items");
   assert.equal(same.tokenRecall, 1);
   assert.equal(same.tokenPrecision, 1);
@@ -138,7 +139,7 @@ Deno.test("comparePageTexts: NFKC正規化・日本語2-gramリコールと欠�
   assert.ok(partial.missingSample.length > 0);
 });
 
-Deno.test("DiffReportBuilder & formatTerminalSummary: 指標集計・閾値判定・ページ数不一致を正しく判定する", () => {
+test("DiffReportBuilder & formatTerminalSummary: 指標集計・閾値判定・ページ数不一致を正しく判定する", () => {
   const swiftDiff: SwiftDiffOutput = {
     oraclePageCount: 2,
     actualPageCount: 2,
@@ -239,11 +240,7 @@ function assertTemplateConventions(templateHtml: string, requiredTemplateClass: 
   const styleMatch = /<style>([\s\S]*?)<\/style>/i.exec(templateHtml);
   assert.ok(styleMatch, "style block should exist");
   const cssWithoutBlocks = styleMatch[1].replace(/\{[^{}]*\}/g, " ");
-  assert.equal(
-    /#[A-Za-z_-]/.test(cssWithoutBlocks),
-    false,
-    "CSS must not contain #id selectors",
-  );
+  assert.equal(/#[A-Za-z_-]/.test(cssWithoutBlocks), false, "CSS must not contain #id selectors");
 
   const scriptMatches = [...templateHtml.matchAll(/<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi)];
   assert.ok(scriptMatches.length >= 2);
@@ -255,9 +252,9 @@ function assertTemplateConventions(templateHtml: string, requiredTemplateClass: 
   );
 }
 
-Deno.test("renderDiffReportHtml & diff_report_template.html: 安全なJSON埋め込みとフロントエンド規約準拠を検証する", async () => {
+test("renderDiffReportHtml & diff_report_template.html: 安全なJSON埋め込みとフロントエンド規約準拠を検証する", async () => {
   const templateUrl = new URL("../scripts/diff_report_template.html", import.meta.url);
-  const templateHtml = await Deno.readTextFile(templateUrl);
+  const templateHtml = await readFile(templateUrl, "utf8");
   assertTemplateConventions(templateHtml, "page-card-template");
 
   const report = DiffReportBuilder.build({
@@ -274,7 +271,7 @@ Deno.test("renderDiffReportHtml & diff_report_template.html: 安全なJSON埋め
   assert.equal(html.includes("xss<\\/script>$$&.key"), true);
 });
 
-Deno.test("parseDiffCliArgs: コーパス用オプション(-r/--filter/--limit/--fail-fast/--baseline等)と異常値を検証する", () => {
+test("parseDiffCliArgs: コーパス用オプション(-r/--filter/--limit/--fail-fast/--baseline等)と異常値を検証する", () => {
   const defaults = parseDiffCliArgs(["decks/"]);
   assert.equal(defaults.recursive, false);
   assert.equal(defaults.failFast, false);
@@ -311,7 +308,7 @@ Deno.test("parseDiffCliArgs: コーパス用オプション(-r/--filter/--limit/
   assert.throws(() => parseDiffCliArgs(["--timeout-sec", "5"]), /Invalid --timeout-sec/);
 });
 
-Deno.test("assignUniqueDeckSlugs: 同名ファイルや深い階層でも衝突しない決定的スラグを割り当てる", () => {
+test("assignUniqueDeckSlugs: 同名ファイルや深い階層でも衝突しない決定的スラグを割り当てる", () => {
   const assigned = assignUniqueDeckSlugs([
     { absPath: "/Users/test/share/2025年入学/1s/アイデアソン/1.ガイダンス.key" },
     { absPath: "/Users/test/share/2025年入学/1s/プログラミング言語/1.ガイダンス.key" },
@@ -333,7 +330,7 @@ Deno.test("assignUniqueDeckSlugs: 同名ファイルや深い階層でも衝突�
   assert.equal(single[0].slug, "deck");
 });
 
-Deno.test("CorpusReportBuilder & compareCorpusWithBaseline: 横断集計・回帰悪化/改善検出・エラー集計を検証する", () => {
+test("CorpusReportBuilder & compareCorpusWithBaseline: 横断集計・回帰悪化/改善検出・エラー集計を検証する", () => {
   const baseDeck1 = DiffReportBuilder.build({
     inputName: "deck1.key",
     inputPath: "/share/a/deck1.key",
@@ -419,7 +416,7 @@ Deno.test("CorpusReportBuilder & compareCorpusWithBaseline: 横断集計・回�
           rmse: 0.05,
           diffPixelRatio: 0.07,
           maxChannelDiff: 180,
-          ssim: 0.90,
+          ssim: 0.9,
           oracleImage: "pages/p01_oracle.png",
           actualImage: "pages/p01_actual.png",
           diffImage: "pages/p01_diff.png",
@@ -508,9 +505,9 @@ Deno.test("CorpusReportBuilder & compareCorpusWithBaseline: 横断集計・回�
   assert.match(summary, /Dashboard HTML: \/tmp\/suite\/index\.html/);
 });
 
-Deno.test("renderCorpusReportHtml & diff_corpus_template.html: ダッシュボード埋め込みとフロントエンド規約準拠を検証する", async () => {
+test("renderCorpusReportHtml & diff_corpus_template.html: ダッシュボード埋め込みとフロントエンド規約準拠を検証する", async () => {
   const templateUrl = new URL("../scripts/diff_corpus_template.html", import.meta.url);
-  const templateHtml = await Deno.readTextFile(templateUrl);
+  const templateHtml = await readFile(templateUrl, "utf8");
   assertTemplateConventions(templateHtml, "deck-row-template");
 
   const report = CorpusReportBuilder.build({

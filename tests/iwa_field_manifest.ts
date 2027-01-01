@@ -1,15 +1,20 @@
-// tests/iwa_field_manifest.js — 主要69メッセージ型 (711フィールド) の全単射分類マニフェスト
+// tests/iwa_field_manifest.ts — 主要69メッセージ型 (711フィールド) の全単射分類マニフェスト
 
-/**
- * loadRealIworkRuntime() から追跡対象 69 メッセージ型のフィールド定義を取り出す
- * @param {object} rt loadRealIworkRuntime() の戻り値
- * @returns {Record<string, Array<string>>}
- */
-export function getTrackedFieldSchemas(rt) {
+import type { RealIworkRuntime } from "./iwa_test_harness.ts";
+
+export interface FieldCoverageEntry {
+  supported?: string[];
+  deferred?: string[];
+  ignored?: string[];
+  external?: string[];
+}
+
+export function getTrackedFieldSchemas(rt: RealIworkRuntime): Record<string, string[]> {
   const A = rt.KeynoteArchives;
-  const subType = (t, localName) => {
-    const f = (t?.fields || []).find((x) => x.localName === localName);
-    if (!f || f.kind !== "message") return null;
+  // biome-ignore lint/suspicious/noExplicitAny: Generated protobuf schema reflection
+  const subType = (t: any, localName: string): any => {
+    const f = (t?.fields || []).find((x: { localName?: string }) => x.localName === localName);
+    if (f?.kind !== "message") return null;
     return typeof f.T === "function" ? f.T() : f.T;
   };
   const targets = [
@@ -108,9 +113,9 @@ export function getTrackedFieldSchemas(rt) {
     ["TSCH.ChartDrawableArchive", A[5021]],
   ];
 
-  const schemas = {};
+  const schemas: Record<string, string[]> = {};
   for (const [name, msgType] of targets) {
-    schemas[name] = (msgType?.fields || []).map((f) => f.localName);
+    schemas[name] = (msgType?.fields || []).map((f: { localName: string }) => f.localName);
   }
   return schemas;
 }
@@ -121,7 +126,7 @@ export function getTrackedFieldSchemas(rt) {
  * - deferred: 視覚仕様に関わるが意図的に未実装 (例: 縦書き・表ピボット/カテゴリ・画像補正フィルタ等)
  * - ignored: 静的 PDF 描画に直接不要なメタデータ・アニメーション・UI 状態・履歴・互換フィールド
  */
-export const FIELD_COVERAGE_MANIFEST = {
+export const FIELD_COVERAGE_MANIFEST: Record<string, FieldCoverageEntry> = {
   "KN.ShowArchive": {
     supported: ["slideTree", "size", "slideNumbersVisible"],
     deferred: [],
@@ -390,9 +395,7 @@ export const FIELD_COVERAGE_MANIFEST = {
       "strokeNull",
       "stroke",
     ],
-    deferred: [
-      "writingDirection",
-    ],
+    deferred: ["writingDirection"],
     ignored: [
       "hyphenate",
       "keepLinesTogether",
@@ -552,11 +555,7 @@ export const FIELD_COVERAGE_MANIFEST = {
       "adjustedImageData",
       "thumbnailAdjustedImageData",
     ],
-    deferred: [
-      "imageAdjustments",
-      "tracedPath",
-      "backgroundRemoved",
-    ],
+    deferred: ["imageAdjustments", "tracedPath", "backgroundRemoved"],
     ignored: [
       "flags",
       "originalData",
